@@ -4,3 +4,9 @@
 [submodule "atmega32-slip/uip"]
 	path = atmega32-slip/uip
 	url = https://github.com/adamdunkels/uip.git
+[submodule "third-party/opus"]
+	path = third-party/opus
+	url = https://github.com/xiph/opus.git
+[submodule "third-party/tinyusb"]
+	path = third-party/tinyusb
+	url = https://github.com/hathach/tinyusb.git
