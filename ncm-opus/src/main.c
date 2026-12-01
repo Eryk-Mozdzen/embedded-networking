@@ -12,14 +12,24 @@
 #include <netif/etharp.h>
 #include <rtp_udp.h>
 
+#define AUDIO_I2C_ADDR    0x94
+#define AUDIO_BUFFER_SIZE 3000
+
 uint8_t tud_network_mac_address[6];
 uint32_t uid[3];
 
+extern I2C_HandleTypeDef hi2c1;
+extern I2S_HandleTypeDef hi2s3;
+
 void SystemClock_Config();
+void MX_DMA_Init();
 void MX_GPIO_Init();
 void MX_USB_OTG_FS_PCD_Init();
+void MX_I2C1_Init();
+void MX_I2S3_Init();
 
 static struct netif netif_data;
+static int16_t audio_data[2 * AUDIO_BUFFER_SIZE];
 
 static err_t netif_linkoutput(struct netif *netif, struct pbuf *p) {
     (void)netif;
@@ -107,11 +117,48 @@ void OTG_FS_IRQHandler() {
     tud_int_handler(0);
 }
 
+static void cs43l22_write(uint8_t reg, uint8_t value) {
+    HAL_I2C_Mem_Write(&hi2c1, AUDIO_I2C_ADDR, reg, 1, &value, sizeof(value), HAL_MAX_DELAY);
+}
+
+static void cs43l22_init() {
+    HAL_GPIO_WritePin(GPIOD, GPIO_PIN_4, GPIO_PIN_SET);
+
+    cs43l22_write(0x04, 0xaf);
+    cs43l22_write(0x06, 0x07);
+    cs43l22_write(0x02, 0x9e);
+
+    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)audio_data, 2 * AUDIO_BUFFER_SIZE);
+}
+
+void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
+    if(hi2s == &hi2s3) {
+        // for(int i = 0; i < AUDIO_BUFFER_SIZE / 2; i++) {
+        //     int16_t value = ((i % 30) >= 10) ? 32000 : -32000;
+        //     audio_data[i * 2] = value;
+        //     audio_data[i * 2 + 1] = value;
+        // }
+    }
+}
+
+void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
+    if(hi2s == &hi2s3) {
+        // for(int i = AUDIO_BUFFER_SIZE / 2; i < AUDIO_BUFFER_SIZE; i++) {
+        //     int16_t value = ((i % 20) >= 10) ? 32000 : -32000;
+        //     audio_data[i * 2] = value;
+        //     audio_data[i * 2 + 1] = value;
+        // }
+    }
+}
+
 int main() {
     HAL_Init();
     SystemClock_Config();
+    MX_DMA_Init();
     MX_GPIO_Init();
     MX_USB_OTG_FS_PCD_Init();
+    MX_I2C1_Init();
+    MX_I2S3_Init();
 
     uid[0] = HAL_GetUIDw0();
     uid[1] = HAL_GetUIDw1();
@@ -160,6 +207,8 @@ int main() {
 
     while(dhserv_init(&dhcp_config) != ERR_OK) {
     }
+
+    cs43l22_init();
 
     struct rtp_pcb rtp;
     rtp_init(&rtp, rtp_recv, NULL);
