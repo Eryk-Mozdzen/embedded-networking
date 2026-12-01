@@ -10,6 +10,7 @@
 #include <lwip/tcp.h>
 #include <lwip/timeouts.h>
 #include <netif/etharp.h>
+#include <rtp_udp.h>
 
 uint8_t tud_network_mac_address[6];
 uint32_t uid[3];
@@ -59,6 +60,17 @@ static err_t netif_initialize(struct netif *netif) {
 static void netif_link(struct netif *netif) {
     const bool link_up = netif_is_link_up(netif);
     tud_network_link_state(0, link_up);
+}
+
+static void rtp_recv(void *arg,
+                     struct rtp_pcb *pcb,
+                     const struct rtp_packet *packet,
+                     const ip_addr_t *addr,
+                     u16_t port) {
+    (void)arg;
+    (void)pcb;
+    (void)addr;
+    (void)port;
 }
 
 bool tud_network_recv_cb(const uint8_t *src, uint16_t size) {
@@ -148,6 +160,10 @@ int main() {
 
     while(dhserv_init(&dhcp_config) != ERR_OK) {
     }
+
+    struct rtp_pcb rtp;
+    rtp_init(&rtp, rtp_recv, NULL);
+    rtp_bind(&rtp, IP_ADDR_ANY, 5004);
 
     while(1) {
         tud_task();

@@ -24,6 +24,8 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
     "src/sys.c"
     "src/usb_descriptors.c"
+    "../third-party/lwip-rtp/rtp.c"
+    "../third-party/lwip-rtp/rtp_udp.c"
 
     "cubemx/Core/Src/main.c"
     "cubemx/Core/Src/stm32f4xx_hal_msp.c"
@@ -284,6 +286,7 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
 
 target_include_directories(${CMAKE_PROJECT_NAME}.elf PRIVATE
 	"include"
+    "../third-party/lwip-rtp"
     "../third-party/lwip/src/include"
     "../third-party/tinyusb/src"
     "../third-party/tinyusb/lib/networking"
