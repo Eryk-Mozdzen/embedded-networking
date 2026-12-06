@@ -3,3 +3,6 @@ build
 **/cubemx/*
 !**/cubemx.ioc
 sdkconfig.old
+
+ff16.zip
+third-party/FatFs

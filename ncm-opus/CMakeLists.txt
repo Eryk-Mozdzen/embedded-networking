@@ -24,6 +24,7 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
     "src/sys.c"
     "src/usb_descriptors.c"
+    "src/diskio.c"
     "../third-party/lwip-rtp/rtp.c"
     "../third-party/lwip-rtp/rtp_udp.c"
 
@@ -192,6 +193,10 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "../third-party/tinyusb/lib/networking/dnserver.c"
     "../third-party/tinyusb/lib/networking/rndis_reports.c"
 
+    "../third-party/FatFs/source/ff.c"
+    "../third-party/FatFs/source/ffsystem.c"
+    "../third-party/FatFs/source/ffunicode.c"
+
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc.c"
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_adc_ex.c"
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal.c"
@@ -290,6 +295,7 @@ target_include_directories(${CMAKE_PROJECT_NAME}.elf PRIVATE
     "../third-party/lwip/src/include"
     "../third-party/tinyusb/src"
     "../third-party/tinyusb/lib/networking"
+    "../third-party/FatFs/source"
     "cubemx/Core/Inc"
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Inc"
     "cubemx/Drivers/CMSIS/Include"

@@ -12,6 +12,8 @@
 #include <netif/etharp.h>
 #include <rtp_udp.h>
 
+#include <ff.h>
+
 #define AUDIO_I2C_ADDR    0x94
 #define AUDIO_BUFFER_SIZE 3000
 
@@ -27,6 +29,8 @@ void MX_GPIO_Init();
 void MX_USB_OTG_FS_PCD_Init();
 void MX_I2C1_Init();
 void MX_I2S3_Init();
+void MX_SPI1_Init();
+void MX_TIM9_Init();
 
 static struct netif netif_data;
 static int16_t audio_data[2 * AUDIO_BUFFER_SIZE];
@@ -159,6 +163,8 @@ int main() {
     MX_USB_OTG_FS_PCD_Init();
     MX_I2C1_Init();
     MX_I2S3_Init();
+    MX_SPI1_Init();
+    MX_TIM9_Init();
 
     uid[0] = HAL_GetUIDw0();
     uid[1] = HAL_GetUIDw1();
