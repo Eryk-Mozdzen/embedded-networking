@@ -30,8 +30,8 @@
 #define MMC_CD 1
 #define MMC_WP 0
 
-#define FCLK_SLOW()
-#define FCLK_FAST()
+#define FCLK_SLOW() spi_set_prescaler(SPI_BAUDRATEPRESCALER_256)
+#define FCLK_FAST() spi_set_prescaler(SPI_BAUDRATEPRESCALER_8)
 
 #define CS_HIGH() HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_SET)
 #define CS_LOW()  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, GPIO_PIN_RESET)
@@ -79,6 +79,13 @@ static void init_spi() {
     HAL_TIM_RegisterCallback(&htim9, HAL_TIM_PERIOD_ELAPSED_CB_ID, disk_timerproc);
     HAL_TIM_Base_Start_IT(&htim9);
     HAL_Delay(10);
+}
+
+static void spi_set_prescaler(uint32_t presc) {
+    __HAL_SPI_DISABLE(&hspi1);
+    MODIFY_REG(hspi1.Instance->CR1, SPI_CR1_BR_Msk, presc);
+    __HAL_SPI_ENABLE(&hspi1);
+    hspi1.Init.BaudRatePrescaler = presc;
 }
 
 static BYTE xchg_spi(BYTE dat) {

@@ -33,7 +33,7 @@ void MX_SPI1_Init();
 void MX_TIM9_Init();
 
 static struct netif netif_data;
-static int16_t audio_data[2 * AUDIO_BUFFER_SIZE];
+// static uint8_t fs_work[FF_MAX_SS] __attribute__((aligned(4)));
 
 static err_t netif_linkoutput(struct netif *netif, struct pbuf *p) {
     (void)netif;
@@ -131,28 +131,147 @@ static void cs43l22_init() {
     cs43l22_write(0x04, 0xaf);
     cs43l22_write(0x06, 0x07);
     cs43l22_write(0x02, 0x9e);
-
-    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)audio_data, 2 * AUDIO_BUFFER_SIZE);
 }
+
+typedef struct {
+    uint16_t channels;
+    uint32_t sample_rate;
+    uint16_t bits;
+    uint32_t data_size;
+} wav_info_t;
+
+static int rd32(FIL *f, uint32_t *v) {
+    UINT br;
+    return f_read(f, v, 4, &br) == FR_OK && br == 4;
+}
+
+FRESULT wav_open(FIL *f, const char *path, wav_info_t *w) {
+    UINT br;
+    uint8_t hdr[12];
+    FRESULT res = f_open(f, path, FA_OPEN_EXISTING | FA_READ);
+    if(res != FR_OK) {
+        return res;
+    }
+
+    if((f_read(f, hdr, 12, &br) != FR_OK) || (br != 12) || memcmp(hdr, "RIFF", 4) ||
+       memcmp(hdr + 8, "WAVE", 4)) {
+        return FR_INVALID_OBJECT;
+    }
+
+    int have_fmt = 0;
+    while(1) {
+        uint8_t id[4];
+        uint32_t size;
+        if((f_read(f, id, 4, &br) != FR_OK) || (br != 4)) {
+            return FR_INVALID_OBJECT;
+        }
+        if(!rd32(f, &size)) {
+            return FR_INVALID_OBJECT;
+        }
+
+        if(!memcmp(id, "fmt ", 4)) {
+            uint8_t fmt[16];
+            if((size < 16) || (f_read(f, fmt, 16, &br) != FR_OK) || (br != 16)) {
+                return FR_INVALID_OBJECT;
+            }
+            uint16_t tag = fmt[0] | (fmt[1] << 8);
+            w->channels = fmt[2] | (fmt[3] << 8);
+            w->sample_rate = fmt[4] | (fmt[5] << 8) | (fmt[6] << 16) | ((uint32_t)fmt[7] << 24);
+            w->bits = fmt[14] | (fmt[15] << 8);
+            if(tag != 1) {
+                return FR_INVALID_OBJECT;
+            }
+            have_fmt = 1;
+            f_lseek(f, f_tell(f) + (size - 16) + (size & 1));
+        } else if(!memcmp(id, "data", 4)) {
+            if(!have_fmt) {
+                return FR_INVALID_OBJECT;
+            }
+            w->data_size = size;
+            return FR_OK;
+        } else {
+            f_lseek(f, f_tell(f) + size + (size & 1));
+        }
+    }
+}
+
+#define HALF_SAMPLES 1024
+static int16_t dma_buf[HALF_SAMPLES * 2] __attribute__((aligned(4)));
+
+static volatile uint8_t need_fill = 0;
+static uint32_t remaining;
+static wav_info_t wi;
+static FIL wf;
 
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
     if(hi2s == &hi2s3) {
-        // for(int i = 0; i < AUDIO_BUFFER_SIZE / 2; i++) {
-        //     int16_t value = ((i % 30) >= 10) ? 32000 : -32000;
-        //     audio_data[i * 2] = value;
-        //     audio_data[i * 2 + 1] = value;
-        // }
+        need_fill |= 1;
     }
 }
 
 void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
     if(hi2s == &hi2s3) {
-        // for(int i = AUDIO_BUFFER_SIZE / 2; i < AUDIO_BUFFER_SIZE; i++) {
-        //     int16_t value = ((i % 20) >= 10) ? 32000 : -32000;
-        //     audio_data[i * 2] = value;
-        //     audio_data[i * 2 + 1] = value;
-        // }
+        need_fill |= 2;
     }
+}
+
+static int fill_half(int16_t *dst) {
+    UINT br;
+    int16_t *out = dst;
+    uint32_t items = HALF_SAMPLES;
+
+    while(items) {
+        if(remaining == 0) {
+            memset(out, 0, items * 2);
+            return 0;
+        }
+
+        if(wi.bits == 16 && wi.channels == 2) {
+            UINT want = items * 2;
+            if(want > remaining) {
+                want = remaining;
+            }
+            f_read(&wf, out, want, &br);
+            remaining -= br;
+            out += br / 2;
+            items -= br / 2;
+            if(br < want) {
+                remaining = 0;
+            }
+        } else {
+            uint8_t tmp[256];
+            uint32_t bytes_per_sample = wi.bits / 8;
+            uint32_t frames_out = items / 2;
+            uint32_t frames_in = sizeof tmp / (bytes_per_sample * wi.channels);
+            if(frames_in > frames_out) {
+                frames_in = frames_out;
+            }
+            UINT want = frames_in * bytes_per_sample * wi.channels;
+            if(want > remaining) {
+                want = remaining;
+            }
+            f_read(&wf, tmp, want, &br);
+            remaining -= br;
+            if(br < want) {
+                remaining = 0;
+            }
+
+            uint32_t n = br / (bytes_per_sample * wi.channels);
+            for(uint32_t i = 0; i < n; i++) {
+                int16_t l, r;
+                if(wi.bits == 8) {
+                    l = ((int)tmp[i * wi.channels] - 128) << 8;
+                    r = (wi.channels == 2) ? ((int)tmp[i * 2 + 1] - 128) << 8 : l;
+                } else {
+                    l = r = (int16_t)(tmp[i * 2] | (tmp[i * 2 + 1] << 8));
+                }
+                *out++ = l;
+                *out++ = r;
+            }
+            items -= n * 2;
+        }
+    }
+    return remaining != 0;
 }
 
 int main() {
@@ -220,7 +339,50 @@ int main() {
     rtp_init(&rtp, rtp_recv, NULL);
     rtp_bind(&rtp, IP_ADDR_ANY, 5004);
 
+    FRESULT result;
+
+    // const MKFS_PARM param = {
+    //     .fmt = FM_FAT32,
+    //     .n_fat = 1,
+    //     .align = 0,
+    //     .n_root = 0,
+    //     .au_size = 0,
+    // };
+    // result = f_mkfs("", &param, fs_work, sizeof(fs_work));
+    // while(result != FR_OK) {
+    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    // }
+
+    FATFS fs;
+    result = f_mount(&fs, "", 0);
+    while(result != FR_OK) {
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    }
+
+    result = wav_open(&wf, "bad_apple.wav", &wi);
+    while((result != FR_OK) || (wi.bits > 16)) {
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    }
+
+    remaining = wi.data_size;
+    fill_half(&dma_buf[0]);
+    fill_half(&dma_buf[HALF_SAMPLES]);
+    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)dma_buf, HALF_SAMPLES * 2);
+
+    HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
+
     while(1) {
+        if(remaining > 0) {
+            if(need_fill & 1) {
+                need_fill &= ~1;
+                fill_half(&dma_buf[0]);
+            }
+            if(need_fill & 2) {
+                need_fill &= ~2;
+                fill_half(&dma_buf[HALF_SAMPLES]);
+            }
+        }
+
         tud_task();
         sys_check_timeouts();
     }
