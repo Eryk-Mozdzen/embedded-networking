@@ -23,6 +23,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third-party/opus opus EXCLUDE_FR
 add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
     "src/sys.c"
+    "src/fifo.c"
+    "src/timer.c"
     "src/usb_descriptors.c"
     "src/diskio.c"
     "../third-party/lwip-rtp/rtp.c"
