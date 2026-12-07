@@ -5,6 +5,7 @@
 #include <dhserver.h>
 #include <tusb.h>
 
+#include <ftp_server.h>
 #include <lwip/apps/lwiperf.h>
 #include <lwip/init.h>
 #include <lwip/sys.h>
@@ -18,6 +19,7 @@
 #include <ff.h>
 
 #include "fifo.h"
+#include "ftp_fs.h"
 #include "timer.h"
 
 #define AUDIO_I2C_ADDR    0x94
@@ -505,6 +507,12 @@ int main() {
     while(result != FR_OK) {
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     }
+
+    static ftp_fs_t ftp_fs;
+    static ftp_fs_ops_t ftp_filesystem;
+    ftp_fs_init(&ftp_fs, &ftp_filesystem, "SD");
+    ftp_server_t *ftp_server = NULL;
+    ftp_server_start(&ftp_server, &ftp_filesystem);
 
     result = wav_open(&wf, "bad_apple.wav", &wi);
     while((result != FR_OK) || (wi.bits > 16)) {
