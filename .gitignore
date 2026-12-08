@@ -6,3 +6,6 @@ sdkconfig.old
 
 ff16.zip
 third-party/FatFs
+
+libmad-0.15.1b.tar.gz
+third-party/libmad

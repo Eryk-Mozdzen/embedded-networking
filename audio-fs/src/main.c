@@ -17,6 +17,7 @@
 #include <rtp_udp.h>
 
 #include <ff.h>
+#include <mad.h>
 
 #include "fifo.h"
 #include "ftp_fs.h"
@@ -24,6 +25,7 @@
 
 #define AUDIO_I2C_ADDR    0x94
 #define AUDIO_BUFFER_SIZE 3000
+#define HALF_SAMPLES      1024
 
 uint8_t tud_network_mac_address[6];
 uint32_t uid[3];
@@ -335,7 +337,169 @@ FRESULT wav_open(FIL *f, const char *path, wav_info_t *w) {
     }
 }
 
-#define HALF_SAMPLES 1024
+#define MP3_INPUT_SIZE 4096
+
+typedef struct {
+    FIL *file;
+    struct mad_stream stream;
+    struct mad_frame frame;
+    struct mad_synth synth;
+    uint8_t input[MP3_INPUT_SIZE + MAD_BUFFER_GUARD];
+    uint16_t pcm_frames;
+    uint16_t pcm_pos;
+    uint8_t eof;
+    uint8_t guard_added;
+    uint8_t finished;
+} mp3_info_t;
+
+FRESULT mp3_open(FIL *f, const char *path, mp3_info_t *m) {
+    FRESULT res = f_open(f, path, FA_OPEN_EXISTING | FA_READ);
+    if(res != FR_OK) {
+        return res;
+    }
+
+    memset(m, 0, sizeof(*m));
+    m->file = f;
+    mad_stream_init(&m->stream);
+    mad_frame_init(&m->frame);
+    mad_synth_init(&m->synth);
+    return FR_OK;
+}
+
+static int mp3_refill(mp3_info_t *m) {
+    const uint8_t *next = m->stream.next_frame;
+    unsigned int leftover = 0;
+    UINT br = 0;
+
+    if(m->stream.buffer && next && next <= m->stream.bufend) {
+        leftover = (unsigned int)(m->stream.bufend - next);
+        memmove(m->input, next, leftover);
+    }
+
+    if(!m->eof && leftover < MP3_INPUT_SIZE) {
+        if(f_read(m->file, m->input + leftover, MP3_INPUT_SIZE - leftover, &br) != FR_OK) {
+            m->finished = 1;
+            return 0;
+        }
+        if(br == 0) {
+            m->eof = 1;
+        }
+    }
+
+    unsigned int length = leftover + br;
+    if(m->eof && !m->guard_added) {
+        memset(m->input + length, 0, MAD_BUFFER_GUARD);
+        length += MAD_BUFFER_GUARD;
+        m->guard_added = 1;
+    }
+    if(length == 0) {
+        m->finished = 1;
+        return 0;
+    }
+
+    mad_stream_buffer(&m->stream, m->input, length);
+    return 1;
+}
+
+static int16_t mp3_to_s16(mad_fixed_t sample) {
+    /* libmad PCM has 28 fractional bits; retain the top 16 signed bits. */
+    sample += (1L << (MAD_F_FRACBITS - 16));
+    sample >>= (MAD_F_FRACBITS + 1 - 16);
+    if(sample > 32767)
+        sample = 32767;
+    if(sample < -32768)
+        sample = -32768;
+    return (int16_t)sample;
+}
+
+static int mp3_decode_frame(mp3_info_t *m) {
+    while(!m->finished) {
+        /* mad_stream_init() has no input buffer yet. */
+        if(m->stream.buffer == NULL) {
+            if(!mp3_refill(m))
+                return 0;
+        }
+
+        if(mad_frame_decode(&m->frame, &m->stream) == 0) {
+            mad_synth_frame(&m->synth, &m->frame);
+            struct mad_pcm *pcm = &m->synth.pcm;
+            m->pcm_frames = pcm->length;
+            m->pcm_pos = 0;
+            return m->pcm_frames != 0;
+        }
+
+        if(m->stream.error == MAD_ERROR_BUFLEN) {
+            if(!mp3_refill(m))
+                return 0;
+        } else {
+            /* Allocation failures cannot recover by retrying the same frame. */
+            if(m->stream.error == MAD_ERROR_NOMEM) {
+                m->finished = 1;
+                return 0;
+            }
+
+            /* Ensure recoverable errors advance, even on a malformed header. */
+            if(m->stream.this_frame && m->stream.next_frame <= m->stream.this_frame) {
+                if(m->stream.this_frame + 1 >= m->stream.bufend) {
+                    if(!mp3_refill(m))
+                        return 0;
+                } else {
+                    m->stream.next_frame = m->stream.this_frame + 1;
+                }
+            }
+            m->stream.error = MAD_ERROR_NONE;
+        }
+    }
+    return 0;
+}
+
+int mp3_fill_half(mp3_info_t *m, int16_t *dst) {
+    uint32_t samples = HALF_SAMPLES;
+    while(samples && !m->finished) {
+        if(m->pcm_pos >= m->pcm_frames) {
+            if(!mp3_decode_frame(m))
+                break;
+        }
+
+        struct mad_pcm *pcm = &m->synth.pcm;
+        uint32_t frames = m->pcm_frames - m->pcm_pos;
+        if(frames > samples / 2)
+            frames = samples / 2;
+        for(uint32_t i = 0; i < frames; ++i) {
+            uint32_t src = m->pcm_pos + i;
+            int16_t l = mp3_to_s16(pcm->samples[0][src]);
+            int16_t r = (pcm->channels == 2) ? mp3_to_s16(pcm->samples[1][src]) : l;
+            dst[2 * i] = l;
+            dst[2 * i + 1] = r;
+        }
+        uint32_t count = frames * 2;
+        dst += count;
+        samples -= count;
+        m->pcm_pos += frames;
+    }
+    if(samples)
+        memset(dst, 0, samples * sizeof(*dst));
+    return !m->finished;
+}
+
+/* libmad Layer III has multi-kilobyte local arrays. Give those calls their
+ * own RAM stack without changing the Cortex-M startup stack reservation. */
+#define MP3_DECODER_STACK_SIZE 8192
+static uint8_t mp3_decoder_stack[MP3_DECODER_STACK_SIZE] __attribute__((aligned(8), used));
+
+__attribute__((naked, noinline)) static int mp3_fill_half_on_decoder_stack(mp3_info_t *,
+                                                                           int16_t *) {
+    __asm volatile("push {r4, lr}\n"
+                   "mov r4, sp\n"
+                   "ldr r2, =mp3_decoder_stack\n"
+                   "ldr r3, =8192\n"
+                   "add r2, r2, r3\n"
+                   "mov sp, r2\n"
+                   "bl mp3_fill_half\n"
+                   "mov sp, r4\n"
+                   "pop {r4, pc}\n");
+}
+
 static int16_t dma_buf[HALF_SAMPLES * 2] __attribute__((aligned(4)));
 
 static volatile uint8_t need_fill = 0;
@@ -514,29 +678,42 @@ int main() {
     ftp_server_t *ftp_server = NULL;
     ftp_server_start(&ftp_server, &ftp_filesystem);
 
-    result = wav_open(&wf, "bad_apple.wav", &wi);
-    while((result != FR_OK) || (wi.bits > 16)) {
+    // result = wav_open(&wf, "bad_apple.wav", &wi);
+    // while((result != FR_OK) || (wi.bits > 16)) {
+    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    // }
+
+    static FIL mp3_file;
+    static mp3_info_t mp3_info;
+    result = mp3_open(&mp3_file, "dywizjon_303.mp3", &mp3_info);
+    while(result != FR_OK) {
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     }
 
-    remaining = wi.data_size;
-    fill_half(&dma_buf[0]);
-    fill_half(&dma_buf[HALF_SAMPLES]);
+    // remaining = wi.data_size;
+    // fill_half(&dma_buf[0]);
+    // fill_half(&dma_buf[HALF_SAMPLES]);
+
+    mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
+    mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+
     HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)dma_buf, HALF_SAMPLES * 2);
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
     while(1) {
-        if(remaining > 0) {
-            if(need_fill & 1) {
-                need_fill &= ~1;
-                fill_half(&dma_buf[0]);
-            }
-            if(need_fill & 2) {
-                need_fill &= ~2;
-                fill_half(&dma_buf[HALF_SAMPLES]);
-            }
+        // if(remaining > 0) {
+        if(need_fill & 1) {
+            need_fill &= ~1;
+            // fill_half(&dma_buf[0]);
+            mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
         }
+        if(need_fill & 2) {
+            need_fill &= ~2;
+            // fill_half(&dma_buf[HALF_SAMPLES]);
+            mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+        }
+        // }
 
         uart_loop(&uart2, ppp);
         tud_task();

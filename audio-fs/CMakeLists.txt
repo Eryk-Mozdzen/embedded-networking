@@ -20,6 +20,24 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third-party/opus opus EXCLUDE_FROM_ALL)
 
+add_library(libmad STATIC
+    "../third-party/libmad/bit.c"
+    "../third-party/libmad/decoder.c"
+    "../third-party/libmad/fixed.c"
+    "../third-party/libmad/frame.c"
+    "../third-party/libmad/huffman.c"
+    "../third-party/libmad/layer3.c"
+    "../third-party/libmad/layer12.c"
+    "../third-party/libmad/stream.c"
+    "../third-party/libmad/synth.c"
+    "../third-party/libmad/timer.c"
+    "../third-party/libmad/version.c"
+)
+
+target_include_directories(libmad PUBLIC
+    "../third-party/libmad"
+)
+
 add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
     "src/sys.c"
@@ -301,10 +319,21 @@ target_include_directories(${CMAKE_PROJECT_NAME}.elf PRIVATE
     "../third-party/tinyusb/src"
     "../third-party/tinyusb/lib/networking"
     "../third-party/FatFs/source"
+    "../third-party/libmad"
     "cubemx/Core/Inc"
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Inc"
     "cubemx/Drivers/CMSIS/Include"
     "cubemx/Drivers/CMSIS/Device/ST/STM32F4xx/Include"
+)
+
+target_compile_definitions(libmad PRIVATE
+    FPM_64BIT
+    OPT_SPEED
+    ASO_ZEROCHECK
+    SIZEOF_INT=4
+    SIZEOF_LONG=4
+    SIZEOF_LONG_LONG=8
+    NDEBUG
 )
 
 target_compile_definitions(${CMAKE_PROJECT_NAME}.elf PRIVATE
@@ -321,6 +350,17 @@ target_compile_options(opus PRIVATE
     -O2
     -ffunction-sections
     -fdata-sections
+)
+
+target_compile_options(libmad PRIVATE
+    -mcpu=cortex-m4
+    -mthumb
+    -mfpu=fpv4-sp-d16
+    -mfloat-abi=hard
+    -O2
+    -ffunction-sections
+    -fdata-sections
+    -Wno-stringop-overflow
 )
 
 target_compile_options(${CMAKE_PROJECT_NAME}.elf PRIVATE
@@ -369,6 +409,7 @@ target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE
 
 target_link_libraries(${CMAKE_PROJECT_NAME}.elf PRIVATE
     opus
+    libmad
 )
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
