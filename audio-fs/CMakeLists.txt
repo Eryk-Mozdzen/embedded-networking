@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 set(CMAKE_TOOLCHAIN_FILE "toolchain.cmake")
 
-project(ncm-opus)
+project(audio-fs)
 
 enable_language(ASM C)
 
