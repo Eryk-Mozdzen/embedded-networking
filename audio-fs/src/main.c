@@ -18,14 +18,23 @@
 
 #include <ff.h>
 #include <mad.h>
+#include <opus.h>
 
 #include "fifo.h"
 #include "ftp_fs.h"
 #include "timer.h"
 
-#define AUDIO_I2C_ADDR    0x94
-#define AUDIO_BUFFER_SIZE 3000
-#define HALF_SAMPLES      1024
+#define AUDIO_I2C_ADDR            0x94
+#define AUDIO_BUFFER_SIZE         3000
+#define HALF_SAMPLES              1024
+#define RTP_OPUS_PAYLOAD_TYPE     96
+#define RTP_PACKET_QUEUE_SIZE     3
+#define RTP_MAX_OPUS_PACKET_SIZE  512
+#define OPUS_RATE                 48000
+#define OPUS_MAX_FRAME_SAMPLES    960
+/* Hold multiple 20 ms, 48 kHz Opus frames while I2S DMA drains samples. */
+#define PCM_RING_FRAMES           1536
+#define OPUS_DECODER_STORAGE_SIZE 27064
 
 uint8_t tud_network_mac_address[6];
 uint32_t uid[3];
@@ -45,6 +54,20 @@ void MX_TIM9_Init();
 void MX_USART2_UART_Init();
 
 static struct netif *netif_usb;
+typedef struct {
+    uint16_t length;
+    uint8_t data[RTP_MAX_OPUS_PACKET_SIZE];
+} opus_packet_t;
+
+static opus_packet_t opus_packets[RTP_PACKET_QUEUE_SIZE];
+static volatile uint8_t opus_packet_head;
+static volatile uint8_t opus_packet_tail;
+static int16_t opus_pcm[PCM_RING_FRAMES * 2];
+static volatile uint16_t opus_pcm_head;
+static volatile uint16_t opus_pcm_tail;
+static uint64_t opus_decoder_storage[OPUS_DECODER_STORAGE_SIZE / sizeof(uint64_t)];
+static OpusDecoder *opus_decoder_state = (OpusDecoder *)opus_decoder_storage;
+uint8_t opus_decoder_stack[8192] __attribute__((aligned(8), used));
 // static uint8_t fs_work[FF_MAX_SS] __attribute__((aligned(4)));
 
 typedef struct {
@@ -227,6 +250,96 @@ static void rtp_recv(void *arg,
     (void)pcb;
     (void)addr;
     (void)port;
+
+    if(packet->payload_type != RTP_OPUS_PAYLOAD_TYPE || packet->payload_length == 0 ||
+       packet->payload_length > RTP_MAX_OPUS_PACKET_SIZE) {
+        return;
+    }
+
+    uint8_t head = opus_packet_head;
+    uint8_t next = (uint8_t)((head + 1U) % RTP_PACKET_QUEUE_SIZE);
+    if(next == opus_packet_tail) {
+        /* Drop the new packet when the decoder falls behind. */
+        return;
+    }
+
+    opus_packets[head].length = packet->payload_length;
+    memcpy(opus_packets[head].data, packet->payload, packet->payload_length);
+    opus_packet_head = next;
+}
+
+__attribute__((noinline, used)) int
+opus_decode_packet(OpusDecoder *decoder, opus_packet_t *packet, int16_t *pcm) {
+    return opus_decode(decoder, packet->data, packet->length, pcm, OPUS_MAX_FRAME_SAMPLES, 0);
+}
+
+__attribute__((naked, noinline)) static int
+opus_decode_packet_on_decoder_stack(OpusDecoder *, opus_packet_t *, int16_t *) {
+    __asm volatile("push {r4, r5, lr}\n"
+                   "mov r4, sp\n"
+                   "mov r5, r2\n"
+                   "ldr r2, =opus_decoder_stack\n"
+                   "ldr r3, =8192\n"
+                   "add r2, r2, r3\n"
+                   "mov sp, r2\n"
+                   "mov r2, r5\n"
+                   "bl opus_decode_packet\n"
+                   "mov sp, r4\n"
+                   "pop {r4, r5, pc}\n");
+}
+
+static void opus_process_packet(void) {
+    uint8_t tail = opus_packet_tail;
+    if(tail == opus_packet_head) {
+        return;
+    }
+
+    opus_packet_t *packet = &opus_packets[tail];
+    uint16_t head = opus_pcm_head;
+    uint16_t tail_pcm = opus_pcm_tail;
+    uint16_t used = (uint16_t)((head + PCM_RING_FRAMES - tail_pcm) % PCM_RING_FRAMES);
+    uint16_t free_frames = (uint16_t)(PCM_RING_FRAMES - 1U - used);
+    if(free_frames < OPUS_MAX_FRAME_SAMPLES) {
+        return;
+    }
+
+    if(tail_pcm != 0U) {
+        uint16_t first_frames = (uint16_t)(PCM_RING_FRAMES - tail_pcm);
+        if(first_frames > used) {
+            first_frames = used;
+        }
+        uint16_t second_frames = (uint16_t)(used - first_frames);
+        if(second_frames != 0U) {
+            memmove(&opus_pcm[first_frames * 2U], opus_pcm,
+                    second_frames * 2U * sizeof(opus_pcm[0]));
+        }
+        if(first_frames != 0U) {
+            memmove(opus_pcm, &opus_pcm[tail_pcm * 2U], first_frames * 2U * sizeof(opus_pcm[0]));
+        }
+        opus_pcm_tail = 0;
+    }
+    opus_pcm_head = used;
+
+    int frames =
+        opus_decode_packet_on_decoder_stack(opus_decoder_state, packet, &opus_pcm[used * 2U]);
+    opus_packet_tail = (uint8_t)((tail + 1U) % RTP_PACKET_QUEUE_SIZE);
+    if(frames > 0 && frames <= OPUS_MAX_FRAME_SAMPLES) {
+        opus_pcm_head = (uint16_t)(used + (uint16_t)frames);
+    }
+}
+
+static void opus_fill_half(int16_t *dst) {
+    for(uint32_t i = 0; i < HALF_SAMPLES / 2U; ++i) {
+        uint16_t tail = opus_pcm_tail;
+        if(tail == opus_pcm_head) {
+            dst[i * 2U] = 0;
+            dst[i * 2U + 1U] = 0;
+        } else {
+            dst[i * 2U] = opus_pcm[tail * 2U];
+            dst[i * 2U + 1U] = opus_pcm[tail * 2U + 1U];
+            opus_pcm_tail = (uint16_t)((tail + 1U) % PCM_RING_FRAMES);
+        }
+    }
 }
 
 bool tud_network_recv_cb(const uint8_t *src, uint16_t size) {
@@ -275,7 +388,7 @@ static void cs43l22_init() {
     cs43l22_write(0x02, 0x9e);
 }
 
-typedef struct {
+/*typedef struct {
     uint16_t channels;
     uint32_t sample_rate;
     uint16_t bits;
@@ -335,9 +448,9 @@ FRESULT wav_open(FIL *f, const char *path, wav_info_t *w) {
             f_lseek(f, f_tell(f) + size + (size & 1));
         }
     }
-}
+}*/
 
-#define MP3_INPUT_SIZE 4096
+/*#define MP3_INPUT_SIZE 4096
 
 typedef struct {
     FIL *file;
@@ -402,7 +515,7 @@ static int mp3_refill(mp3_info_t *m) {
 }
 
 static int16_t mp3_to_s16(mad_fixed_t sample) {
-    /* libmad PCM has 28 fractional bits; retain the top 16 signed bits. */
+    // libmad PCM has 28 fractional bits; retain the top 16 signed bits.
     sample += (1L << (MAD_F_FRACBITS - 16));
     sample >>= (MAD_F_FRACBITS + 1 - 16);
     if(sample > 32767)
@@ -414,7 +527,7 @@ static int16_t mp3_to_s16(mad_fixed_t sample) {
 
 static int mp3_decode_frame(mp3_info_t *m) {
     while(!m->finished) {
-        /* mad_stream_init() has no input buffer yet. */
+        // mad_stream_init() has no input buffer yet.
         if(m->stream.buffer == NULL) {
             if(!mp3_refill(m))
                 return 0;
@@ -432,13 +545,13 @@ static int mp3_decode_frame(mp3_info_t *m) {
             if(!mp3_refill(m))
                 return 0;
         } else {
-            /* Allocation failures cannot recover by retrying the same frame. */
+            // Allocation failures cannot recover by retrying the same frame.
             if(m->stream.error == MAD_ERROR_NOMEM) {
                 m->finished = 1;
                 return 0;
             }
 
-            /* Ensure recoverable errors advance, even on a malformed header. */
+            // Ensure recoverable errors advance, even on a malformed header.
             if(m->stream.this_frame && m->stream.next_frame <= m->stream.this_frame) {
                 if(m->stream.this_frame + 1 >= m->stream.bufend) {
                     if(!mp3_refill(m))
@@ -480,12 +593,12 @@ int mp3_fill_half(mp3_info_t *m, int16_t *dst) {
     if(samples)
         memset(dst, 0, samples * sizeof(*dst));
     return !m->finished;
-}
+}*/
 
 /* libmad Layer III has multi-kilobyte local arrays. Give those calls their
  * own RAM stack without changing the Cortex-M startup stack reservation. */
-#define MP3_DECODER_STACK_SIZE 8192
-static uint8_t mp3_decoder_stack[MP3_DECODER_STACK_SIZE] __attribute__((aligned(8), used));
+/*#define MP3_DECODER_STACK_SIZE 8192
+uint8_t mp3_decoder_stack[MP3_DECODER_STACK_SIZE] __attribute__((aligned(8), used));
 
 __attribute__((naked, noinline)) static int mp3_fill_half_on_decoder_stack(mp3_info_t *,
                                                                            int16_t *) {
@@ -498,14 +611,14 @@ __attribute__((naked, noinline)) static int mp3_fill_half_on_decoder_stack(mp3_i
                    "bl mp3_fill_half\n"
                    "mov sp, r4\n"
                    "pop {r4, pc}\n");
-}
+}*/
 
 static int16_t dma_buf[HALF_SAMPLES * 2] __attribute__((aligned(4)));
 
 static volatile uint8_t need_fill = 0;
-static uint32_t remaining;
-static wav_info_t wi;
-static FIL wf;
+// static uint32_t remaining;
+// static wav_info_t wi;
+// static FIL wf;
 
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
     if(hi2s == &hi2s3) {
@@ -519,7 +632,7 @@ void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
     }
 }
 
-static int fill_half(int16_t *dst) {
+/*static int fill_half(int16_t *dst) {
     UINT br;
     int16_t *out = dst;
     uint32_t items = HALF_SAMPLES;
@@ -576,7 +689,7 @@ static int fill_half(int16_t *dst) {
         }
     }
     return remaining != 0;
-}
+}*/
 
 int main() {
     HAL_Init();
@@ -589,6 +702,14 @@ int main() {
     MX_SPI1_Init();
     MX_TIM9_Init();
     MX_USART2_UART_Init();
+
+    int opus_decoder_size = opus_decoder_get_size(2);
+    if(opus_decoder_size <= 0 || opus_decoder_size > (int)sizeof(opus_decoder_storage) ||
+       opus_decoder_init(opus_decoder_state, OPUS_RATE, 2) != OPUS_OK) {
+        while(1) {
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+        }
+    }
 
     uid[0] = HAL_GetUIDw0();
     uid[1] = HAL_GetUIDw1();
@@ -683,19 +804,21 @@ int main() {
     //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     // }
 
-    static FIL mp3_file;
-    static mp3_info_t mp3_info;
-    result = mp3_open(&mp3_file, "dywizjon_303.mp3", &mp3_info);
-    while(result != FR_OK) {
-        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-    }
+    // static FIL mp3_file;
+    // static mp3_info_t mp3_info;
+    // result = mp3_open(&mp3_file, "dywizjon_303.mp3", &mp3_info);
+    // while(result != FR_OK) {
+    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    // }
 
     // remaining = wi.data_size;
     // fill_half(&dma_buf[0]);
     // fill_half(&dma_buf[HALF_SAMPLES]);
 
-    mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
-    mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+    // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
+    // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+
+    memset(dma_buf, 0, sizeof(dma_buf));
 
     HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)dma_buf, HALF_SAMPLES * 2);
 
@@ -706,15 +829,18 @@ int main() {
         if(need_fill & 1) {
             need_fill &= ~1;
             // fill_half(&dma_buf[0]);
-            mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
+            // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
+            opus_fill_half(&dma_buf[0]);
         }
         if(need_fill & 2) {
             need_fill &= ~2;
             // fill_half(&dma_buf[HALF_SAMPLES]);
-            mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+            // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
+            opus_fill_half(&dma_buf[HALF_SAMPLES]);
         }
         // }
 
+        opus_process_packet();
         uart_loop(&uart2, ppp);
         tud_task();
         sys_check_timeouts();
