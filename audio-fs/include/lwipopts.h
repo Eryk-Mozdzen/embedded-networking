@@ -3,7 +3,7 @@
 
 #define NO_SYS                     1
 #define MEM_ALIGNMENT              4
-#define MEM_SIZE                   (8 * 1024)
+#define MEM_SIZE                   (4 * 1024)
 #define LWIP_RAW                   0
 #define LWIP_NETCONN               0
 #define LWIP_SOCKET                0
@@ -19,7 +19,7 @@
 
 #define MEMP_NUM_TCP_PCB 8
 #define MEMP_NUM_TCP_SEG 128
-#define MEMP_NUM_PPP_PCB 8
+#define MEMP_NUM_PPP_PCB 2
 #define TCP_MSS          1400
 #define TCP_WND          (4 * TCP_MSS)
 #define TCP_SND_BUF      (4 * TCP_MSS)
@@ -30,7 +30,7 @@
 #define PPP_SUPPORT   1
 #define PPPOS_SUPPORT 1
 
-#define PBUF_POOL_SIZE 16
+#define PBUF_POOL_SIZE 8
 
 #define LWIP_MULTICAST_PING           1
 #define LWIP_BROADCAST_PING           1

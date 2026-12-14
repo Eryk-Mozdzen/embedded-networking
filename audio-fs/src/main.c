@@ -24,17 +24,19 @@
 #include "ftp_fs.h"
 #include "timer.h"
 
-#define AUDIO_I2C_ADDR            0x94
-#define AUDIO_BUFFER_SIZE         3000
-#define HALF_SAMPLES              1024
-#define RTP_OPUS_PAYLOAD_TYPE     96
-#define RTP_PACKET_QUEUE_SIZE     3
-#define RTP_MAX_OPUS_PACKET_SIZE  512
-#define OPUS_RATE                 48000
-#define OPUS_MAX_FRAME_SAMPLES    960
-/* Hold multiple 20 ms, 48 kHz Opus frames while I2S DMA drains samples. */
-#define PCM_RING_FRAMES           1536
-#define OPUS_DECODER_STORAGE_SIZE 27064
+#define OPUS_PAYLOAD_TYPE        96
+#define OPUS_PACKET_QUEUE_SIZE   3
+#define OPUS_MAX_PACKET_SIZE     512
+#define OPUS_RATE                8000
+#define OPUS_CHANNELS            2
+#define OPUS_MAX_FRAME_SAMPLES   960
+#define OPUS_DECODER_MEMORY_SIZE 27064
+
+#define I2S_TX_SAMPLES_HALF 1024
+
+static int16_t i2s_tx_buffer[2 * I2S_TX_SAMPLES_HALF];
+static fifo_t i2s_tx_fifo;
+static volatile uint8_t i2s_tx_flag = 0;
 
 uint8_t tud_network_mac_address[6];
 uint32_t uid[3];
@@ -53,21 +55,19 @@ void MX_SPI1_Init();
 void MX_TIM9_Init();
 void MX_USART2_UART_Init();
 
-static struct netif *netif_usb;
 typedef struct {
     uint16_t length;
-    uint8_t data[RTP_MAX_OPUS_PACKET_SIZE];
+    uint8_t data[OPUS_MAX_PACKET_SIZE];
 } opus_packet_t;
 
-static opus_packet_t opus_packets[RTP_PACKET_QUEUE_SIZE];
+static opus_packet_t opus_packets[OPUS_PACKET_QUEUE_SIZE];
 static volatile uint8_t opus_packet_head;
 static volatile uint8_t opus_packet_tail;
-static int16_t opus_pcm[PCM_RING_FRAMES * 2];
-static volatile uint16_t opus_pcm_head;
-static volatile uint16_t opus_pcm_tail;
-static uint64_t opus_decoder_storage[OPUS_DECODER_STORAGE_SIZE / sizeof(uint64_t)];
-static OpusDecoder *opus_decoder_state = (OpusDecoder *)opus_decoder_storage;
-uint8_t opus_decoder_stack[8192] __attribute__((aligned(8), used));
+static uint64_t opus_decoder_memory[OPUS_DECODER_MEMORY_SIZE / sizeof(uint64_t)]
+    __attribute__((aligned(8), used));
+static OpusDecoder *opus_decoder = (OpusDecoder *)opus_decoder_memory;
+static int16_t opus_buffer[OPUS_CHANNELS * OPUS_MAX_FRAME_SAMPLES];
+
 // static uint8_t fs_work[FF_MAX_SS] __attribute__((aligned(4)));
 
 typedef struct {
@@ -76,13 +76,14 @@ typedef struct {
     fifo_t fifo_rx;
     timer_t timeout_tx;
     timer_t timeout_rx;
-    uint8_t dma_tx_buffer[8192];
-    uint8_t dma_rx_buffer[8192];
+    uint8_t dma_tx_buffer[4096];
+    uint8_t dma_rx_buffer[4096];
     volatile uint8_t dma_tx_ready;
     volatile uint32_t dma_rx_pos;
 } uart_t;
 
 static uart_t uart2;
+static struct netif *netif_usb;
 
 static void uart_send(uart_t *uart) {
     const uint32_t primask = __get_PRIMASK();
@@ -251,15 +252,14 @@ static void rtp_recv(void *arg,
     (void)addr;
     (void)port;
 
-    if(packet->payload_type != RTP_OPUS_PAYLOAD_TYPE || packet->payload_length == 0 ||
-       packet->payload_length > RTP_MAX_OPUS_PACKET_SIZE) {
+    if((packet->payload_type != OPUS_PAYLOAD_TYPE) || (packet->payload_length == 0) ||
+       (packet->payload_length > OPUS_MAX_PACKET_SIZE)) {
         return;
     }
 
     uint8_t head = opus_packet_head;
-    uint8_t next = (uint8_t)((head + 1U) % RTP_PACKET_QUEUE_SIZE);
+    uint8_t next = (uint8_t)((head + 1U) % OPUS_PACKET_QUEUE_SIZE);
     if(next == opus_packet_tail) {
-        /* Drop the new packet when the decoder falls behind. */
         return;
     }
 
@@ -268,77 +268,21 @@ static void rtp_recv(void *arg,
     opus_packet_head = next;
 }
 
-__attribute__((noinline, used)) int
-opus_decode_packet(OpusDecoder *decoder, opus_packet_t *packet, int16_t *pcm) {
-    return opus_decode(decoder, packet->data, packet->length, pcm, OPUS_MAX_FRAME_SAMPLES, 0);
-}
-
-__attribute__((naked, noinline)) static int
-opus_decode_packet_on_decoder_stack(OpusDecoder *, opus_packet_t *, int16_t *) {
-    __asm volatile("push {r4, r5, lr}\n"
-                   "mov r4, sp\n"
-                   "mov r5, r2\n"
-                   "ldr r2, =opus_decoder_stack\n"
-                   "ldr r3, =8192\n"
-                   "add r2, r2, r3\n"
-                   "mov sp, r2\n"
-                   "mov r2, r5\n"
-                   "bl opus_decode_packet\n"
-                   "mov sp, r4\n"
-                   "pop {r4, r5, pc}\n");
-}
-
-static void opus_process_packet(void) {
+static void opus_process_packet() {
     uint8_t tail = opus_packet_tail;
     if(tail == opus_packet_head) {
         return;
     }
 
     opus_packet_t *packet = &opus_packets[tail];
-    uint16_t head = opus_pcm_head;
-    uint16_t tail_pcm = opus_pcm_tail;
-    uint16_t used = (uint16_t)((head + PCM_RING_FRAMES - tail_pcm) % PCM_RING_FRAMES);
-    uint16_t free_frames = (uint16_t)(PCM_RING_FRAMES - 1U - used);
-    if(free_frames < OPUS_MAX_FRAME_SAMPLES) {
-        return;
-    }
 
-    if(tail_pcm != 0U) {
-        uint16_t first_frames = (uint16_t)(PCM_RING_FRAMES - tail_pcm);
-        if(first_frames > used) {
-            first_frames = used;
-        }
-        uint16_t second_frames = (uint16_t)(used - first_frames);
-        if(second_frames != 0U) {
-            memmove(&opus_pcm[first_frames * 2U], opus_pcm,
-                    second_frames * 2U * sizeof(opus_pcm[0]));
-        }
-        if(first_frames != 0U) {
-            memmove(opus_pcm, &opus_pcm[tail_pcm * 2U], first_frames * 2U * sizeof(opus_pcm[0]));
-        }
-        opus_pcm_tail = 0;
-    }
-    opus_pcm_head = used;
+    const int frames = opus_decode(opus_decoder, packet->data, packet->length, opus_buffer,
+                                   OPUS_MAX_FRAME_SAMPLES, 0);
 
-    int frames =
-        opus_decode_packet_on_decoder_stack(opus_decoder_state, packet, &opus_pcm[used * 2U]);
-    opus_packet_tail = (uint8_t)((tail + 1U) % RTP_PACKET_QUEUE_SIZE);
-    if(frames > 0 && frames <= OPUS_MAX_FRAME_SAMPLES) {
-        opus_pcm_head = (uint16_t)(used + (uint16_t)frames);
-    }
-}
+    opus_packet_tail = (uint8_t)((tail + 1U) % OPUS_PACKET_QUEUE_SIZE);
 
-static void opus_fill_half(int16_t *dst) {
-    for(uint32_t i = 0; i < HALF_SAMPLES / 2U; ++i) {
-        uint16_t tail = opus_pcm_tail;
-        if(tail == opus_pcm_head) {
-            dst[i * 2U] = 0;
-            dst[i * 2U + 1U] = 0;
-        } else {
-            dst[i * 2U] = opus_pcm[tail * 2U];
-            dst[i * 2U + 1U] = opus_pcm[tail * 2U + 1U];
-            opus_pcm_tail = (uint16_t)((tail + 1U) % PCM_RING_FRAMES);
-        }
+    if((frames > 0) && (frames <= OPUS_MAX_FRAME_SAMPLES)) {
+        fifo_write(&i2s_tx_fifo, (uint8_t *)opus_buffer, OPUS_CHANNELS * frames * sizeof(int16_t));
     }
 }
 
@@ -377,7 +321,7 @@ void OTG_FS_IRQHandler() {
 }
 
 static void cs43l22_write(uint8_t reg, uint8_t value) {
-    HAL_I2C_Mem_Write(&hi2c1, AUDIO_I2C_ADDR, reg, 1, &value, sizeof(value), HAL_MAX_DELAY);
+    HAL_I2C_Mem_Write(&hi2c1, 0x94, reg, 1, &value, sizeof(value), HAL_MAX_DELAY);
 }
 
 static void cs43l22_init() {
@@ -613,22 +557,47 @@ __attribute__((naked, noinline)) static int mp3_fill_half_on_decoder_stack(mp3_i
                    "pop {r4, pc}\n");
 }*/
 
-static int16_t dma_buf[HALF_SAMPLES * 2] __attribute__((aligned(4)));
-
-static volatile uint8_t need_fill = 0;
 // static uint32_t remaining;
 // static wav_info_t wi;
 // static FIL wf;
 
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
     if(hi2s == &hi2s3) {
-        need_fill |= 1;
+        i2s_tx_flag |= 0x01;
     }
 }
 
 void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
     if(hi2s == &hi2s3) {
-        need_fill |= 2;
+        i2s_tx_flag |= 0x02;
+    }
+}
+
+static void i2s_tx_start(const uint32_t rate_hz) {
+    HAL_I2S_DMAStop(&hi2s3);
+    hi2s3.Init.AudioFreq = rate_hz;
+    HAL_I2S_Init(&hi2s3);
+    i2s_tx_flag = 0;
+    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)i2s_tx_buffer, 2 * I2S_TX_SAMPLES_HALF);
+}
+
+static void i2s_tx_process() {
+    if(i2s_tx_flag & 0x01) {
+        i2s_tx_flag &= ~0x01;
+        const uint32_t bytes = fifo_read(&i2s_tx_fifo, (uint8_t *)&i2s_tx_buffer[0],
+                                         I2S_TX_SAMPLES_HALF * sizeof(int16_t));
+        for(uint32_t i = (bytes / 2); i < I2S_TX_SAMPLES_HALF; i++) {
+            i2s_tx_buffer[i] = 0;
+        }
+    }
+    if(i2s_tx_flag & 0x02) {
+        i2s_tx_flag &= ~0x02;
+        const uint32_t bytes =
+            fifo_read(&i2s_tx_fifo, (uint8_t *)&i2s_tx_buffer[I2S_TX_SAMPLES_HALF],
+                      I2S_TX_SAMPLES_HALF * sizeof(int16_t));
+        for(uint32_t i = (bytes / 2); i < I2S_TX_SAMPLES_HALF; i++) {
+            i2s_tx_buffer[i + I2S_TX_SAMPLES_HALF] = 0;
+        }
     }
 }
 
@@ -703,9 +672,12 @@ int main() {
     MX_TIM9_Init();
     MX_USART2_UART_Init();
 
-    int opus_decoder_size = opus_decoder_get_size(2);
-    if(opus_decoder_size <= 0 || opus_decoder_size > (int)sizeof(opus_decoder_storage) ||
-       opus_decoder_init(opus_decoder_state, OPUS_RATE, 2) != OPUS_OK) {
+    fifo_init(&i2s_tx_fifo);
+
+    const int opus_decoder_size = opus_decoder_get_size(2);
+    const int opus_decoder_status = opus_decoder_init(opus_decoder, OPUS_RATE, OPUS_CHANNELS);
+    if((opus_decoder_size <= 0) || (opus_decoder_size > (int)sizeof(opus_decoder_memory)) ||
+       (opus_decoder_status != OPUS_OK)) {
         while(1) {
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
         }
@@ -818,27 +790,14 @@ int main() {
     // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
     // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
 
-    memset(dma_buf, 0, sizeof(dma_buf));
-
-    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)dma_buf, HALF_SAMPLES * 2);
+    // i2s_tx_start(I2S_AUDIOFREQ_48K);
+    // i2s_tx_start(I2S_AUDIOFREQ_44K);
+    i2s_tx_start(I2S_AUDIOFREQ_8K);
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
     while(1) {
-        // if(remaining > 0) {
-        if(need_fill & 1) {
-            need_fill &= ~1;
-            // fill_half(&dma_buf[0]);
-            // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[0]);
-            opus_fill_half(&dma_buf[0]);
-        }
-        if(need_fill & 2) {
-            need_fill &= ~2;
-            // fill_half(&dma_buf[HALF_SAMPLES]);
-            // mp3_fill_half_on_decoder_stack(&mp3_info, &dma_buf[HALF_SAMPLES]);
-            opus_fill_half(&dma_buf[HALF_SAMPLES]);
-        }
-        // }
+        i2s_tx_process();
 
         opus_process_packet();
         uart_loop(&uart2, ppp);
