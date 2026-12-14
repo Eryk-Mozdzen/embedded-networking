@@ -10,6 +10,7 @@ typedef struct {
 } fifo_t;
 
 void fifo_init(fifo_t *fifo);
+uint32_t fifo_size(fifo_t *fifo);
 uint32_t fifo_write(fifo_t *fifo, const uint8_t *src, const uint32_t src_len);
 uint32_t fifo_read(fifo_t *fifo, uint8_t *dst, const uint32_t dst_capacity);
 

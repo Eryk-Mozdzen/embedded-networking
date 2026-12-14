@@ -7,6 +7,16 @@ void fifo_init(fifo_t *fifo) {
     fifo->wr = 0;
 }
 
+uint32_t fifo_size(fifo_t *fifo) {
+    uint32_t rd = fifo->rd;
+    uint32_t wr = fifo->wr;
+
+    if(wr >= rd) {
+        return wr - rd;
+    }
+    return sizeof(fifo->buffer) - rd + wr;
+}
+
 uint32_t fifo_write(fifo_t *fifo, const uint8_t *src, const uint32_t src_len) {
     uint32_t num = 0;
     while(num < src_len) {
