@@ -15,8 +15,12 @@
 
 #define FTP_SESSIONS 2
 #define FTP_LINE_SIZE 300
-#define FTP_IO_SIZE TCP_MSS
+#define FTP_IO_SIZE 512U
 #define FTP_LIST_LINE 192
+
+/* Transfers are polled serially from the lwIP core context. Keep this buffer
+ * out of the small embedded task/main stack used while reading from storage. */
+static u8_t ftp_io_buffer[FTP_IO_SIZE];
 
 typedef enum { XFER_NONE, XFER_RETR, XFER_STOR, XFER_APPE, XFER_LIST, XFER_NLST } xfer_t;
 typedef struct ftp_session ftp_session_t;
@@ -285,14 +289,14 @@ static void transfer_step(ftp_session_t *s) {
   if (!s || !s->data_ready || !s->data || s->closing)
     return;
   if (s->transfer == XFER_RETR) {
-    u8_t buf[FTP_IO_SIZE];
     u16_t send_buffer = tcp_sndbuf(s->data);
-    size_t capacity = (send_buffer < sizeof(buf)) ? send_buffer : sizeof(buf);
+    size_t capacity = send_buffer < sizeof(ftp_io_buffer) ? send_buffer : sizeof(ftp_io_buffer);
     size_t got = 0;
 
     if (capacity == 0)
       return;
-    if (s->server->fs.read(s->server->fs.context, s->file, buf, capacity, &got) != 0) {
+    /* Keep each FatFs read to at most one sector. */
+    if (s->server->fs.read(s->server->fs.context, s->file, ftp_io_buffer, capacity, &got) != 0) {
       finish_transfer(s, 0);
       return;
     }
@@ -300,12 +304,12 @@ static void transfer_step(ftp_session_t *s) {
       finish_data_send(s);
       return;
     }
-    if ((got > capacity) ||
-        (tcp_write(s->data, buf, (u16_t)got, TCP_WRITE_FLAG_COPY) != ERR_OK)) {
+    if (got > capacity ||
+        tcp_write(s->data, ftp_io_buffer, (u16_t)got, TCP_WRITE_FLAG_COPY) != ERR_OK) {
       finish_transfer(s, 0);
       return;
     }
-    tcp_output(s->data);
+    (void)tcp_output(s->data);
     return;
   }
   if (s->transfer == XFER_LIST || s->transfer == XFER_NLST) {
@@ -356,6 +360,15 @@ static void start_transfer(ftp_session_t *s, xfer_t type, const char *argument) 
     }
   } else {
     const char *arg = (argument && *argument) ? argument : ".";
+    /* GVfs uses LIST -a for servers identified by SYST as Unix. */
+    if (type == XFER_LIST && arg[0] == '-' && arg[1] == 'a' &&
+        (arg[2] == '\0' || arg[2] == ' ' || arg[2] == '\t')) {
+      arg += 2;
+      while (*arg == ' ' || *arg == '\t')
+        ++arg;
+      if (!*arg)
+        arg = ".";
+    }
     if (!make_path(s, arg, path, sizeof(path)) ||
         s->server->fs.opendir(s->server->fs.context, path, &s->directory) != 0) {
       reply(s, "550 Directory unavailable.\r\n");
@@ -365,8 +378,9 @@ static void start_transfer(ftp_session_t *s, xfer_t type, const char *argument) 
   }
   reply(s, type == XFER_RETR ? "150 Opening binary data connection.\r\n"
                              : "150 Opening data connection.\r\n");
-  if (s->data_listener)
-    return; /* PASV accept starts the transfer. */
+  if (s->data_listener || (s->data && s->data_ready))
+    return; /* Use the passive listener or its already accepted data socket. */
+  /* In passive mode the client may connect before issuing LIST/RETR/etc. */
   if (!s->active_port) {
     reply(s, "425 Use PORT or PASV first.\r\n");
     cleanup_data(s);
@@ -386,6 +400,57 @@ static void start_transfer(ftp_session_t *s, xfer_t type, const char *argument) 
     tcp_abort(s->data);
     s->data = NULL;
     finish_transfer(s, 0);
+  }
+}
+
+static void start_passive(ftp_session_t *s, int extended) {
+  struct tcp_pcb *p;
+  err_t e;
+  ip_addr_t local;
+  char out[128];
+
+  if (s->data_listener) {
+    tcp_close(s->data_listener);
+    s->data_listener = NULL;
+  }
+  s->active_port = 0;
+  p = tcp_new();
+  if (!p) {
+    reply(s, "425 Cannot open passive connection.\r\n");
+    return;
+  }
+  e = tcp_bind(p, &s->control->local_ip, 0);
+  if (e != ERR_OK) {
+    tcp_abort(p);
+    reply(s, "425 Cannot open passive connection.\r\n");
+    return;
+  }
+  s->data_listener = tcp_listen(p);
+  if (!s->data_listener) {
+    tcp_abort(p);
+    reply(s, "425 Cannot open passive connection.\r\n");
+    return;
+  }
+  s->passive_port = s->data_listener->local_port;
+  tcp_arg(s->data_listener, s);
+  tcp_accept(s->data_listener, data_accept);
+
+  if (extended) {
+    (void)snprintf(out, sizeof(out), "229 Entering Extended Passive Mode (|||%u|).\r\n",
+                   (unsigned)s->passive_port);
+    reply(s, out);
+    return;
+  }
+  local = s->control->local_ip;
+  if (IP_IS_V4(&local)) {
+    const ip4_addr_t *ip = ip_2_ip4(&local);
+    (void)snprintf(out, sizeof(out), "227 Entering Passive Mode (%u,%u,%u,%u,%u,%u).\r\n",
+                   (unsigned)ip4_addr1(ip), (unsigned)ip4_addr2(ip), (unsigned)ip4_addr3(ip),
+                   (unsigned)ip4_addr4(ip), (unsigned)(s->passive_port >> 8),
+                   (unsigned)(s->passive_port & 0xff));
+    reply(s, out);
+  } else {
+    reply(s, "522 Network protocol not supported for PASV.\r\n");
   }
 }
 
@@ -454,7 +519,7 @@ static void command(ftp_session_t *s, char *line) {
   else if (!strcmp(arg, "SYST"))
     reply(s, "215 UNIX Type: L8\r\n");
   else if (!strcmp(arg, "FEAT"))
-    reply(s, "211-Features\r\n SIZE\r\n REST STREAM\r\n UTF8\r\n211 End\r\n");
+    reply(s, "211-Features\r\n EPSV\r\n SIZE\r\n REST STREAM\r\n UTF8\r\n211 End\r\n");
   else if (!strcmp(arg, "TYPE"))
     reply(s, (!strcmp(space, "I") || !strcmp(space, "A")) ? "200 Type set.\r\n"
                                                           : "504 Type unsupported.\r\n");
@@ -483,45 +548,12 @@ static void command(ftp_session_t *s, char *line) {
     } else
       reply(s, "501 Invalid PORT parameter.\r\n");
   } else if (!strcmp(arg, "PASV")) {
-    struct tcp_pcb *p;
-    err_t e;
-    ip_addr_t local;
-    char out[128];
-    if (s->data_listener) {
-      tcp_close(s->data_listener);
-      s->data_listener = NULL;
-    }
-    s->active_port = 0;
-    p = tcp_new();
-    if (!p) {
-      reply(s, "425 Cannot open passive connection.\r\n");
-      return;
-    }
-    e = tcp_bind(p, &s->control->local_ip, 0);
-    if (e != ERR_OK) {
-      tcp_abort(p);
-      reply(s, "425 Cannot open passive connection.\r\n");
-      return;
-    }
-    s->data_listener = tcp_listen(p);
-    if (!s->data_listener) {
-      tcp_abort(p);
-      reply(s, "425 Cannot open passive connection.\r\n");
-      return;
-    }
-    s->passive_port = s->data_listener->local_port;
-    tcp_arg(s->data_listener, s);
-    tcp_accept(s->data_listener, data_accept);
-    local = s->control->local_ip;
-    if (IP_IS_V4(&local)) {
-      const ip4_addr_t *ip = ip_2_ip4(&local);
-      (void)snprintf(out, sizeof(out), "227 Entering Passive Mode (%u,%u,%u,%u,%u,%u).\r\n",
-                     (unsigned)ip4_addr1(ip), (unsigned)ip4_addr2(ip), (unsigned)ip4_addr3(ip),
-                     (unsigned)ip4_addr4(ip), (unsigned)(s->passive_port >> 8),
-                     (unsigned)(s->passive_port & 0xff));
-      reply(s, out);
-    } else
-      reply(s, "522 Network protocol not supported for PASV.\r\n");
+    start_passive(s, 0);
+  } else if (!strcmp(arg, "EPSV")) {
+    if (*space && strcmp(space, "1"))
+      reply(s, "522 Network protocol not supported for EPSV.\r\n");
+    else
+      start_passive(s, 1);
   } else if (!strcmp(arg, "REST")) {
     char *end;
     unsigned long n = strtoul(space, &end, 10);
