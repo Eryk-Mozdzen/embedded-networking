@@ -2,9 +2,6 @@
 
 #include <stm32f4xx_hal.h>
 
-#include <dhserver.h>
-#include <tusb.h>
-
 #include <ftp_server.h>
 #include <lwip/apps/lwiperf.h>
 #include <lwip/init.h>
@@ -40,9 +37,6 @@ static int16_t i2s_tx_buffer[2 * I2S_TX_SAMPLES_HALF];
 static fifo_t i2s_tx_fifo;
 static volatile uint8_t i2s_tx_flag = 0;
 
-uint8_t tud_network_mac_address[6];
-uint32_t uid[3];
-
 extern I2C_HandleTypeDef hi2c1;
 extern I2S_HandleTypeDef hi2s3;
 extern UART_HandleTypeDef huart2;
@@ -50,7 +44,6 @@ extern UART_HandleTypeDef huart2;
 void SystemClock_Config();
 void MX_DMA_Init();
 void MX_GPIO_Init();
-void MX_USB_OTG_FS_PCD_Init();
 void MX_I2C1_Init();
 void MX_I2S3_Init();
 void MX_SPI1_Init();
@@ -110,7 +103,6 @@ typedef struct {
 } uart_t;
 
 static uart_t uart2;
-static struct netif *netif_usb;
 
 static void uart_send(uart_t *uart) {
     const uint32_t primask = __get_PRIMASK();
@@ -228,47 +220,6 @@ static void uart_loop(uart_t *uart, ppp_pcb *ppp) {
     }
 }
 
-static err_t netif_linkoutput(struct netif *netif, struct pbuf *p) {
-    (void)netif;
-
-    while(1) {
-        if(!tud_ready()) {
-            return ERR_USE;
-        }
-
-        if(tud_network_can_xmit(p->tot_len)) {
-            tud_network_xmit(p, 0);
-            return ERR_OK;
-        }
-
-        tud_task();
-    }
-}
-
-static err_t netif_output(struct netif *netif, struct pbuf *p, const ip4_addr_t *addr) {
-    return etharp_output(netif, p, addr);
-}
-
-static err_t netif_initialize(struct netif *netif) {
-    netif->hwaddr_len = sizeof(tud_network_mac_address);
-    memcpy(netif->hwaddr, tud_network_mac_address, netif->hwaddr_len);
-
-    netif->mtu = CFG_TUD_NET_MTU;
-    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP | NETIF_FLAG_UP;
-    netif->state = NULL;
-    netif->name[0] = 'E';
-    netif->name[1] = 'X';
-    netif->linkoutput = netif_linkoutput;
-    netif->output = netif_output;
-
-    return ERR_OK;
-}
-
-static void netif_link(struct netif *netif) {
-    const bool link_up = netif_is_link_up(netif);
-    tud_network_link_state(0, link_up);
-}
-
 static void rtp_recv(void *arg,
                      struct rtp_pcb *pcb,
                      const struct rtp_packet *packet,
@@ -311,40 +262,6 @@ static void opus_process_packet() {
     if((frames > 0) && (frames <= OPUS_MAX_FRAME_SAMPLES)) {
         fifo_write(&i2s_tx_fifo, (uint8_t *)opus_buffer, OPUS_CHANNELS * frames * sizeof(int16_t));
     }
-}
-
-bool tud_network_recv_cb(const uint8_t *src, uint16_t size) {
-    struct netif *netif = netif_usb;
-
-    if(size) {
-        struct pbuf *p = pbuf_alloc(PBUF_RAW, size, PBUF_POOL);
-
-        if(p == NULL) {
-            return false;
-        }
-
-        pbuf_take(p, src, size);
-
-        if(netif->input(p, netif) != ERR_OK) {
-            pbuf_free(p);
-        }
-
-        tud_network_recv_renew();
-    }
-
-    return true;
-}
-
-uint16_t tud_network_xmit_cb(uint8_t *dst, void *ref, uint16_t arg) {
-    (void)arg;
-
-    struct pbuf *p = ref;
-
-    return pbuf_copy_partial(p, dst, p->tot_len, 0);
-}
-
-void OTG_FS_IRQHandler() {
-    tud_int_handler(0);
 }
 
 static void cs43l22_write(uint8_t reg, uint8_t value) {
@@ -632,7 +549,6 @@ int main() {
     SystemClock_Config();
     MX_DMA_Init();
     MX_GPIO_Init();
-    MX_USB_OTG_FS_PCD_Init();
     MX_I2C1_Init();
     MX_I2S3_Init();
     MX_SPI1_Init();
@@ -650,61 +566,14 @@ int main() {
         }
     }
 
-    uid[0] = HAL_GetUIDw0();
-    uid[1] = HAL_GetUIDw1();
-    uid[2] = HAL_GetUIDw2();
-
-    tud_network_mac_address[0] = ((uint8_t *)uid)[0];
-    tud_network_mac_address[1] = ((uint8_t *)uid)[1];
-    tud_network_mac_address[2] = ((uint8_t *)uid)[2];
-    tud_network_mac_address[3] = ((uint8_t *)uid)[3];
-    tud_network_mac_address[4] = ((uint8_t *)uid)[4];
-    tud_network_mac_address[5] = ((uint8_t *)uid)[5];
-
-    const tusb_rhport_init_t dev_init = {
-        .role = TUSB_ROLE_DEVICE,
-        .speed = TUSB_SPEED_FULL,
-    };
-
-    tusb_init(0, &dev_init);
-
     uart_init(&uart2, &huart2);
 
     lwip_init();
 
     struct netif netif1 = {0};
-    struct netif netif2 = {0};
 
     ppp_pcb *ppp = pppos_create(&netif1, uart_output, uart_link, &uart2);
     ppp_connect(ppp, 0);
-
-    netif_usb = &netif2;
-
-    const ip4_addr_t ipaddr = IPADDR4_INIT_BYTES(192, 168, 8, 1);
-    const ip4_addr_t netmask = IPADDR4_INIT_BYTES(255, 255, 255, 0);
-
-    netif_add(&netif2, &ipaddr, &netmask, NULL, NULL, netif_initialize, ethernet_input);
-    netif_set_default(&netif2);
-    netif_set_link_callback(&netif2, netif_link);
-    netif_set_link_up(&netif2);
-    while(!netif_is_up(&netif2)) {
-    }
-
-    dhcp_entry_t dhcp_entries[] = {
-        {{0}, IPADDR4_INIT_BYTES(192, 168, 8, 2), 24 * 60 * 60},
-    };
-
-    const dhcp_config_t dhcp_config = {
-        .router = IPADDR4_INIT_BYTES(0, 0, 0, 0),
-        .port = 67,
-        .dns = IPADDR4_INIT_BYTES(0, 0, 0, 0),
-        .domain = NULL,
-        .entries = dhcp_entries,
-        .num_entry = TU_ARRAY_SIZE(dhcp_entries),
-    };
-
-    while(dhserv_init(&dhcp_config) != ERR_OK) {
-    }
 
     cs43l22_init();
 
@@ -763,7 +632,6 @@ int main() {
         opus_process_packet();
 
         uart_loop(&uart2, ppp);
-        tud_task();
         sys_check_timeouts();
     }
 
