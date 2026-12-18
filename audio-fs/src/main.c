@@ -34,19 +34,51 @@
 #define OPUS_DECODER_MEMORY_SIZE 27064
 
 #define I2S_TX_SAMPLES_HALF 1024
+#define I2S_RX_SAMPLES_HALF 1024
+
+#define PDM2PCM_CIC_ORDER  4
+#define PDM2PCM_DECIMATION 32
+#define PDM2PCM_FIR_TAPS   63
+#define PDM2PCM_FIR_GAIN   INT16_MAX
+
+static const int16_t fir_coefficients[] = {
+    +0,   +3,    +1,    -7,    -9,     +9,     +25,    +0,    -46,   -31,   +57,  +89,   -33,
+    -160, -51,   +209,  +207,  -176,   -408,   +0,     +582,  +359,  -607,  -892, +322,  +1523,
+    +493, -2130, -2379, +2570, +10038, +13652, +10038, +2570, -2379, -2130, +493, +1523, +322,
+    -892, -607,  +359,  +582,  +0,     -408,   -176,   +207,  +209,  -51,   -160, -33,   +89,
+    +57,  -31,   -46,   +0,    +25,    +9,     -9,     -7,    +1,    +3,    +0,
+};
+
+typedef struct {
+    int64_t integrators[PDM2PCM_CIC_ORDER];
+    int64_t combs[PDM2PCM_CIC_ORDER];
+    uint32_t decimation;
+    int64_t gain;
+    int16_t fir[PDM2PCM_FIR_TAPS];
+    uint32_t fir_index;
+} pdm2pcm_t;
+
+static pdm2pcm_t pdm2pcm;
 
 static int16_t i2s_tx_buffer[2 * I2S_TX_SAMPLES_HALF];
 static fifo_t i2s_tx_fifo;
 static volatile uint8_t i2s_tx_flag = 0;
 
+static uint16_t i2s_rx_buffer[2 * I2S_RX_SAMPLES_HALF];
+static fifo_t i2s_rx_fifo;
+static volatile uint8_t i2s_rx_flag = 0;
+
 extern I2C_HandleTypeDef hi2c1;
+extern I2S_HandleTypeDef hi2s2;
 extern I2S_HandleTypeDef hi2s3;
 extern UART_HandleTypeDef huart2;
 
 void SystemClock_Config();
+void PeriphCommonClock_Config();
 void MX_DMA_Init();
 void MX_GPIO_Init();
 void MX_I2C1_Init();
+void MX_I2S2_Init();
 void MX_I2S3_Init();
 void MX_SPI1_Init();
 void MX_TIM9_Init();
@@ -309,6 +341,18 @@ void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
     }
 }
 
+void HAL_I2S_RxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
+    if(hi2s == &hi2s2) {
+        i2s_rx_flag |= 0x01;
+    }
+}
+
+void HAL_I2S_RxCpltCallback(I2S_HandleTypeDef *hi2s) {
+    if(hi2s == &hi2s2) {
+        i2s_rx_flag |= 0x02;
+    }
+}
+
 static void i2s_tx_start(const uint32_t rate_hz) {
     uint32_t plli2s_n;
 
@@ -368,6 +412,102 @@ static void i2s_tx_process() {
                 i2s_tx_buffer[I2S_TX_SAMPLES_HALF + i + 1] = 0;
             }
         }
+    }
+}
+
+static void i2s_rx_start(const uint32_t rate_hz) {
+    HAL_I2S_DMAStop(&hi2s2);
+
+    hi2s2.Init.AudioFreq = rate_hz;
+    HAL_I2S_Init(&hi2s2);
+    i2s_rx_flag = 0;
+    HAL_I2S_Receive_DMA(&hi2s2, i2s_rx_buffer, 2 * I2S_RX_SAMPLES_HALF);
+}
+
+static void pdm2pcm_init(pdm2pcm_t *state) {
+    state->decimation = 0;
+    state->gain = 1;
+    for(uint32_t i = 0; i < PDM2PCM_CIC_ORDER; i++) {
+        state->integrators[i] = 0;
+        state->combs[i] = 0;
+        state->gain *= PDM2PCM_DECIMATION;
+    }
+    state->fir_index = 0;
+    for(uint32_t i = 0; i < PDM2PCM_FIR_TAPS; i++) {
+        state->fir[i] = 0;
+    }
+}
+
+static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const uint32_t pdm_len) {
+    for(uint32_t pdm = 0; pdm < pdm_len; pdm++) {
+        for(uint32_t bit = 0; bit < 16; bit++) {
+            const int16_t pdm_sample = (pdm_buffer[pdm] & (1U << bit)) ? 1 : -1;
+
+            for(uint32_t i = 0; i < PDM2PCM_CIC_ORDER; i++) {
+                const int64_t input = (i == 0) ? pdm_sample : state->integrators[i - 1];
+                state->integrators[i] += input;
+            }
+
+            state->decimation++;
+
+            if(state->decimation >= PDM2PCM_DECIMATION) {
+                state->decimation = 0;
+
+                int64_t comb_output[PDM2PCM_CIC_ORDER];
+                for(uint32_t i = 0; i < PDM2PCM_CIC_ORDER; i++) {
+                    const int64_t input =
+                        (i == 0) ? state->integrators[PDM2PCM_CIC_ORDER - 1] : comb_output[i - 1];
+
+                    comb_output[i] = input - state->combs[i];
+                    state->combs[i] = input;
+                }
+
+                const int64_t raw = comb_output[PDM2PCM_CIC_ORDER - 1];
+                int64_t pcm_value = ((raw * INT16_MAX) / state->gain);
+                if(pcm_value > INT16_MAX) {
+                    pcm_value = INT16_MAX;
+                }
+                if(pcm_value < INT16_MIN) {
+                    pcm_value = INT16_MIN;
+                }
+
+                state->fir[state->fir_index] = pcm_value;
+
+                int64_t accumulator = 0;
+                for(uint32_t i = 0; i < PDM2PCM_FIR_TAPS; i++) {
+                    const uint32_t index =
+                        (state->fir_index + PDM2PCM_FIR_TAPS - i) % PDM2PCM_FIR_TAPS;
+                    accumulator += ((int32_t)state->fir[index] * fir_coefficients[i]);
+                }
+
+                state->fir_index++;
+                if(state->fir_index >= PDM2PCM_FIR_TAPS) {
+                    state->fir_index = 0;
+                }
+
+                int64_t output = accumulator / PDM2PCM_FIR_GAIN;
+                if(output > INT16_MAX) {
+                    output = INT16_MAX;
+                }
+                if(output < INT16_MIN) {
+                    output = INT16_MIN;
+                }
+
+                const int16_t pcm_sample = output;
+                fifo_write(&i2s_rx_fifo, &pcm_sample, sizeof(pcm_sample));
+            }
+        }
+    }
+}
+
+static void i2s_rx_process() {
+    if(i2s_rx_flag & 0x01) {
+        i2s_rx_flag &= ~0x01;
+        pdm2pcm_process(&pdm2pcm, &i2s_rx_buffer[0], I2S_RX_SAMPLES_HALF);
+    }
+    if(i2s_rx_flag & 0x02) {
+        i2s_rx_flag &= ~0x02;
+        pdm2pcm_process(&pdm2pcm, &i2s_rx_buffer[I2S_RX_SAMPLES_HALF], I2S_RX_SAMPLES_HALF);
     }
 }
 
@@ -758,15 +898,19 @@ static int opus_process(opus_info_t *i) {
 int main() {
     HAL_Init();
     SystemClock_Config();
+    PeriphCommonClock_Config();
     MX_DMA_Init();
     MX_GPIO_Init();
     MX_I2C1_Init();
+    MX_I2S2_Init();
     MX_I2S3_Init();
     MX_SPI1_Init();
     MX_TIM9_Init();
     MX_USART2_UART_Init();
 
     fifo_init(&i2s_tx_fifo);
+    fifo_init(&i2s_rx_fifo);
+    pdm2pcm_init(&pdm2pcm);
 
     mad_stream_init(&mp3_stream);
     mad_frame_init(&mp3_frame);
@@ -843,9 +987,20 @@ int main() {
 
     // i2s_tx_start(I2S_AUDIOFREQ_8K);
 
+    // i2s_tx_start(I2S_AUDIOFREQ_48K);
+    // i2s_rx_start(I2S_AUDIOFREQ_48K);
+
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
+    // uint8_t tmp[2 * I2S_TX_SAMPLES_HALF];
+    // uint32_t len;
+
     while(1) {
+        // i2s_rx_process();
+
+        // len = fifo_read(&i2s_rx_fifo, tmp, sizeof(tmp));
+        // fifo_write(&i2s_tx_fifo, tmp, len);
+
         i2s_tx_process();
 
         // wav_process();
