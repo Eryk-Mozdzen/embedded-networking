@@ -60,7 +60,7 @@ class RtpOpusSender:
         except (av.error.FFmpegError, ValueError) as exc:
             raise RuntimeError("PyAV cannot find the libopus encoder") from exc
         self.encoder.sample_rate = sample_rate
-        self.encoder.layout = "stereo"
+        self.encoder.layout = "mono"
         self.encoder.format = "s16"
         self.encoder.bit_rate = BITRATE
         self.encoder.time_base = Fraction(1, sample_rate)
@@ -71,7 +71,7 @@ class RtpOpusSender:
         self.destination = destination
         self.sample_rate = sample_rate
         self.samples_per_frame = sample_rate * FRAME_MS // 1000
-        self.frame_size = self.samples_per_frame * 2  # interleaved stereo
+        self.frame_size = self.samples_per_frame
         self.pending = np.empty(0, dtype=np.int16)
         self.ssrc = secrets.randbits(32)
         self.sequence = secrets.randbits(16)
@@ -90,7 +90,7 @@ class RtpOpusSender:
 
             opus_frame = av.AudioFrame.from_ndarray(
                 np.ascontiguousarray(self.pending[:self.frame_size][None, :]),
-                format="s16", layout="stereo")
+                format="s16", layout="mono")
             opus_frame.sample_rate = self.sample_rate
             opus_frame.pts = self.sent_packets * self.samples_per_frame
             opus_frame.time_base = Fraction(1, self.sample_rate)
@@ -119,7 +119,7 @@ class RtpOpusSender:
 
 
 def send_decoded_source(path: str, sender: RtpOpusSender) -> None:
-    resampler = av.AudioResampler(format="s16", layout="stereo", rate=sender.sample_rate)
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=sender.sample_rate)
     with av.open(path) as source:
         audio_streams = [stream for stream in source.streams if stream.type == "audio"]
         if not audio_streams:
@@ -139,7 +139,7 @@ def send_radio(sender: RtpOpusSender) -> None:
                 if not audio_streams:
                     raise RuntimeError("Radio stream has no audio track")
                 resampler = av.AudioResampler(
-                    format="s16", layout="stereo", rate=sender.sample_rate)
+                    format="s16", layout="mono", rate=sender.sample_rate)
                 print("Connected to Radio Kaszëbë.", flush=True)
                 for decoded in radio.decode(audio_streams[0]):
                     for converted in resampler.resample(decoded):
@@ -154,7 +154,7 @@ def send_radio(sender: RtpOpusSender) -> None:
 
 
 def send_microphone(sender: RtpOpusSender) -> None:
-    resampler = av.AudioResampler(format="s16", layout="stereo", rate=sender.sample_rate)
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=sender.sample_rate)
     capture_pts = 0
     with sd.InputStream(samplerate=CAPTURE_RATE, channels=1, dtype="int16", blocksize=440) as mic:
         print(f"Capturing microphone at {CAPTURE_RATE} Hz; sending Opus RTP.", flush=True)
@@ -162,9 +162,9 @@ def send_microphone(sender: RtpOpusSender) -> None:
             samples, overflowed = mic.read(440)
             if overflowed:
                 print("Warning: microphone overflow; audio samples were lost.", file=sys.stderr)
-            stereo = np.repeat(samples[:, 0], 2).reshape(1, -1)
+            mono = samples[:, 0].reshape(1, -1)
             frame = av.AudioFrame.from_ndarray(
-                np.ascontiguousarray(stereo), format="s16", layout="stereo")
+                np.ascontiguousarray(mono), format="s16", layout="mono")
             frame.sample_rate = CAPTURE_RATE
             frame.pts = capture_pts
             frame.time_base = Fraction(1, CAPTURE_RATE)
@@ -185,7 +185,7 @@ def main() -> int:
             mode = ("Radio Kaszëbë" if args.radio else
                     args.audio_file if args.audio_file else "microphone")
             print(f"Sending {mode} to {args.destination_ip}:{args.destination_port} "
-                  f"(Opus {sample_rate} Hz stereo, RTP clock {RTP_CLOCK_RATE} Hz, "
+                  f"(Opus {sample_rate} Hz mono, RTP clock {RTP_CLOCK_RATE} Hz, "
                   f"PT={RTP_PAYLOAD_TYPE}). Press Ctrl-C to stop.", flush=True)
             if args.radio:
                 send_radio(sender)

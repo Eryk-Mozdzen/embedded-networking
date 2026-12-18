@@ -27,7 +27,8 @@
 #define OPUS_PACKET_QUEUE_SIZE 3
 #define OPUS_MAX_PACKET_SIZE   512
 // #define OPUS_RATE                8000
-#define OPUS_RATE                48000
+#define OPUS_RATE 48000
+// #define OPUS_CHANNELS            1
 #define OPUS_CHANNELS            2
 #define OPUS_MAX_FRAME_SAMPLES   960
 #define OPUS_DECODER_MEMORY_SIZE 27064
@@ -97,8 +98,6 @@ typedef struct {
     int64_t emitted;
     int64_t limit;
     opus_packet_t *pkt;
-    const uint8_t *pend;
-    uint32_t pend_len;
     uint32_t to_skip;
     uint32_t pre_skip;
     uint32_t input_rate;
@@ -346,19 +345,28 @@ static void i2s_tx_start(const uint32_t rate_hz) {
 static void i2s_tx_process() {
     if(i2s_tx_flag & 0x01) {
         i2s_tx_flag &= ~0x01;
-        const uint32_t bytes = fifo_read(&i2s_tx_fifo, (uint8_t *)&i2s_tx_buffer[0],
-                                         I2S_TX_SAMPLES_HALF * sizeof(int16_t));
-        for(uint32_t i = (bytes / 2); i < I2S_TX_SAMPLES_HALF; i++) {
-            i2s_tx_buffer[i] = 0;
+        for(uint32_t i = 0; i < I2S_TX_SAMPLES_HALF; i += 2) {
+            int16_t sample;
+            if(fifo_read(&i2s_tx_fifo, (uint8_t *)&sample, sizeof(sample))) {
+                i2s_tx_buffer[i + 0] = sample;
+                i2s_tx_buffer[i + 1] = sample;
+            } else {
+                i2s_tx_buffer[i + 0] = 0;
+                i2s_tx_buffer[i + 1] = 0;
+            }
         }
     }
     if(i2s_tx_flag & 0x02) {
         i2s_tx_flag &= ~0x02;
-        const uint32_t bytes =
-            fifo_read(&i2s_tx_fifo, (uint8_t *)&i2s_tx_buffer[I2S_TX_SAMPLES_HALF],
-                      I2S_TX_SAMPLES_HALF * sizeof(int16_t));
-        for(uint32_t i = (bytes / 2); i < I2S_TX_SAMPLES_HALF; i++) {
-            i2s_tx_buffer[i + I2S_TX_SAMPLES_HALF] = 0;
+        for(uint32_t i = 0; i < I2S_TX_SAMPLES_HALF; i += 2) {
+            int16_t sample;
+            if(fifo_read(&i2s_tx_fifo, (uint8_t *)&sample, sizeof(sample))) {
+                i2s_tx_buffer[I2S_TX_SAMPLES_HALF + i + 0] = sample;
+                i2s_tx_buffer[I2S_TX_SAMPLES_HALF + i + 1] = sample;
+            } else {
+                i2s_tx_buffer[I2S_TX_SAMPLES_HALF + i + 0] = 0;
+                i2s_tx_buffer[I2S_TX_SAMPLES_HALF + i + 1] = 0;
+            }
         }
     }
 }
@@ -368,7 +376,7 @@ static int wav_rd32(FIL *f, uint32_t *v) {
     return f_read(f, v, 4, &br) == FR_OK && br == 4;
 }
 
-FRESULT wav_open(const char *path) {
+static FRESULT wav_open(const char *path) {
     UINT br;
     uint8_t hdr[12];
     FRESULT res = f_open(&wav_file, path, FA_OPEN_EXISTING | FA_READ);
@@ -421,11 +429,14 @@ FRESULT wav_open(const char *path) {
 
 static void wav_process() {
     UINT br;
-    while(fifo_size(&i2s_tx_fifo) < (3 * I2S_TX_SAMPLES_HALF)) {
+    while(fifo_size(&i2s_tx_fifo) < (2 * I2S_TX_SAMPLES_HALF)) {
         if((wav_info.bits == 16) && (wav_info.channels == 2)) {
-            int16_t out;
-            f_read(&wav_file, &out, sizeof(out), &br);
-            fifo_write(&i2s_tx_fifo, (uint8_t *)&out, sizeof(out));
+            int16_t l;
+            int16_t r;
+            f_read(&wav_file, &l, sizeof(l), &br);
+            f_read(&wav_file, &r, sizeof(r), &br);
+            const int16_t mono = (l + r) / 2;
+            fifo_write(&i2s_tx_fifo, &mono, sizeof(mono));
         } else {
             uint8_t tmp[256];
             uint32_t bytes_per_sample = wav_info.bits / 8;
@@ -433,21 +444,22 @@ static void wav_process() {
             f_read(&wav_file, tmp, want, &br);
             uint32_t n = br / (bytes_per_sample * wav_info.channels);
             for(uint32_t i = 0; i < n; i++) {
-                int16_t l, r;
+                int16_t l;
+                int16_t r;
                 if(wav_info.bits == 8) {
                     l = ((int)tmp[i * wav_info.channels] - 128) << 8;
                     r = (wav_info.channels == 2) ? ((int)tmp[i * 2 + 1] - 128) << 8 : l;
                 } else {
                     l = r = (int16_t)(tmp[i * 2] | (tmp[i * 2 + 1] << 8));
                 }
-                fifo_write(&i2s_tx_fifo, (uint8_t *)&l, sizeof(l));
-                fifo_write(&i2s_tx_fifo, (uint8_t *)&r, sizeof(r));
+                const int16_t mono = (l + r) / 2;
+                fifo_write(&i2s_tx_fifo, &mono, sizeof(mono));
             }
         }
     }
 }
 
-FRESULT mp3_open(FIL *f, const char *path, mp3_info_t *m) {
+static FRESULT mp3_open(FIL *f, const char *path, mp3_info_t *m) {
     FRESULT res = f_open(f, path, FA_OPEN_EXISTING | FA_READ);
     if(res != FR_OK) {
         return res;
@@ -543,8 +555,8 @@ static int mp3_decode_frame(mp3_info_t *m) {
     return 0;
 }
 
-int mp3_process(mp3_info_t *m) {
-    while(fifo_size(&i2s_tx_fifo) < (3 * I2S_TX_SAMPLES_HALF)) {
+static int mp3_process(mp3_info_t *m) {
+    while(fifo_size(&i2s_tx_fifo) < (2 * I2S_TX_SAMPLES_HALF)) {
         if(m->pcm_pos >= m->pcm_frames) {
             if(!mp3_decode_frame(m)) {
                 break;
@@ -552,15 +564,11 @@ int mp3_process(mp3_info_t *m) {
         }
 
         struct mad_pcm *pcm = &mp3_synth.pcm;
-        uint32_t frames = 1;
-        for(uint32_t i = 0; i < frames; ++i) {
-            uint32_t src = m->pcm_pos + i;
-            int16_t l = mp3_to_s16(pcm->samples[0][src]);
-            int16_t r = (pcm->channels == 2) ? mp3_to_s16(pcm->samples[1][src]) : l;
-            fifo_write(&i2s_tx_fifo, (uint8_t *)&l, sizeof(l));
-            fifo_write(&i2s_tx_fifo, (uint8_t *)&r, sizeof(r));
-        }
-        m->pcm_pos += frames;
+        const int16_t l = mp3_to_s16(pcm->samples[0][m->pcm_pos]);
+        const int16_t r = (pcm->channels == 2) ? mp3_to_s16(pcm->samples[1][m->pcm_pos]) : l;
+        const int16_t mono = (l + r) / 2;
+        fifo_write(&i2s_tx_fifo, &mono, sizeof(mono));
+        m->pcm_pos += 1;
     }
     return !m->finished;
 }
@@ -678,73 +686,63 @@ static int opus_open(opus_info_t *i, const char *path) {
 static int opus_process(opus_info_t *i) {
     int ret = 0;
 
-    while(i->active && (fifo_size(&i2s_tx_fifo) < (3 * I2S_TX_SAMPLES_HALF))) {
-        uint32_t wr;
-
-        if(i->pend_len == 0) {
-            int n;
-            int off = 0;
-            int cnt;
-
-            ret = opus_next_packet(i, i->stage == 1);
-            if(ret) {
-                if(ret > 0 && i->stage < 2) {
-                    ret = -2;
-                }
-                break;
+    while(i->active && (fifo_size(&i2s_tx_fifo) < (2 * I2S_TX_SAMPLES_HALF))) {
+        ret = opus_next_packet(i, i->stage == 1);
+        if(ret) {
+            if(ret > 0 && i->stage < 2) {
+                ret = -2;
             }
-
-            if(i->stage == 0) {
-                ret = opus_parse_head(i);
-                if(ret) {
-                    break;
-                }
-                i->stage = 1;
-                continue;
-            }
-            if(i->stage == 1) {
-                i->stage = 2;
-                continue;
-            }
-            if(i->pkt->length == 0) {
-                continue;
-            }
-
-            n = opus_decode(opus_decoder, i->pkt->data, (opus_int32)i->pkt->length, opus_buffer,
-                            OPUS_MAX_FRAME_SAMPLES, 0);
-            if(n <= 0) {
-                continue;
-            }
-
-            if(i->to_skip) {
-                off = (n < (int)i->to_skip) ? n : (int)i->to_skip;
-                i->to_skip -= (uint32_t)off;
-            }
-            cnt = n - off;
-
-            if(i->limit >= 0 && i->emitted + cnt > i->limit) {
-                cnt = (i->limit > i->emitted) ? (int)(i->limit - i->emitted) : 0;
-            }
-
-            if(cnt <= 0) {
-                if(i->limit >= 0 && i->emitted >= i->limit) {
-                    ret = 1;
-                    break;
-                }
-                continue;
-            }
-
-            i->emitted += cnt;
-            i->pend = (const uint8_t *)(opus_buffer + off * OPUS_CHANNELS);
-            i->pend_len = (uint32_t)cnt * OPUS_CHANNELS * sizeof(int16_t);
+            break;
         }
 
-        wr = fifo_write(&i2s_tx_fifo, i->pend, i->pend_len);
-        i->pend += wr;
-        i->pend_len -= wr;
+        if(i->stage == 0) {
+            ret = opus_parse_head(i);
+            if(ret) {
+                break;
+            }
+            i->stage = 1;
+            continue;
+        }
+        if(i->stage == 1) {
+            i->stage = 2;
+            continue;
+        }
+        if(i->pkt->length == 0) {
+            continue;
+        }
 
-        if(i->pend_len != 0) {
-            break;
+        const int n = opus_decode(opus_decoder, i->pkt->data, i->pkt->length, opus_buffer,
+                                  OPUS_MAX_FRAME_SAMPLES, 0);
+        if(n <= 0) {
+            continue;
+        }
+
+        int off = 0;
+        if(i->to_skip) {
+            off = (n < (int)i->to_skip) ? n : (int)i->to_skip;
+            i->to_skip -= (uint32_t)off;
+        }
+        int cnt = n - off;
+
+        if(i->limit >= 0 && i->emitted + cnt > i->limit) {
+            cnt = (i->limit > i->emitted) ? (int)(i->limit - i->emitted) : 0;
+        }
+
+        if(cnt <= 0) {
+            if(i->limit >= 0 && i->emitted >= i->limit) {
+                ret = 1;
+                break;
+            }
+            continue;
+        }
+
+        i->emitted += cnt;
+
+        for(int k = 0; k < cnt; k++) {
+            const int16_t l = (opus_buffer + (off * OPUS_CHANNELS))[(2 * k) + 0];
+            const int16_t r = (opus_buffer + (off * OPUS_CHANNELS))[(2 * k) + 1];
+            const int16_t mono = (l + r) / 2;
+            fifo_write(&i2s_tx_fifo, &mono, sizeof(mono));
         }
     }
 
@@ -774,7 +772,7 @@ int main() {
     mad_frame_init(&mp3_frame);
     mad_synth_init(&mp3_synth);
 
-    // const int opus_decoder_size = opus_decoder_get_size(2);
+    // const int opus_decoder_size = opus_decoder_get_size(OPUS_CHANNELS);
     // const int opus_decoder_status = opus_decoder_init(opus_decoder, OPUS_RATE, OPUS_CHANNELS);
     // if((opus_decoder_size <= 0) || (opus_decoder_size > (int)sizeof(opus_decoder_memory)) ||
     //    (opus_decoder_status != OPUS_OK)) {
