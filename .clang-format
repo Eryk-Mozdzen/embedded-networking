@@ -21,3 +21,4 @@ AlignArrayOfStructures: Left
 AllowShortFunctionsOnASingleLine: None
 ConstructorInitializerAllOnOneLineOrOnePerLine: Yes
 AlwaysBreakTemplateDeclarations: Yes
+InsertBraces: true

@@ -23,10 +23,11 @@
 
 #define MP3_INPUT_SIZE 4096
 
-#define OPUS_PAYLOAD_TYPE        96
-#define OPUS_PACKET_QUEUE_SIZE   3
-#define OPUS_MAX_PACKET_SIZE     512
-#define OPUS_RATE                8000
+#define OPUS_PAYLOAD_TYPE      96
+#define OPUS_PACKET_QUEUE_SIZE 3
+#define OPUS_MAX_PACKET_SIZE   512
+// #define OPUS_RATE                8000
+#define OPUS_RATE                48000
 #define OPUS_CHANNELS            2
 #define OPUS_MAX_FRAME_SAMPLES   960
 #define OPUS_DECODER_MEMORY_SIZE 27064
@@ -89,6 +90,26 @@ typedef struct {
 } mp3_info_t;
 
 static mp3_info_t mp3_info;
+
+typedef struct {
+    FIL fil;
+    int64_t emitted;
+    int64_t limit;
+    opus_packet_t *pkt;
+    const uint8_t *pend;
+    uint32_t pend_len;
+    uint32_t to_skip;
+    uint32_t pre_skip;
+    uint32_t input_rate;
+    int file_channels;
+    uint8_t stage;
+    uint8_t nseg;
+    uint8_t seg_idx;
+    uint8_t active;
+    uint8_t lace[255];
+} opus_info_t;
+
+static opus_info_t opus_info;
 
 typedef struct {
     UART_HandleTypeDef *huart;
@@ -489,8 +510,9 @@ static int16_t mp3_to_s16(mad_fixed_t sample) {
 static int mp3_decode_frame(mp3_info_t *m) {
     while(!m->finished) {
         if(m->stream.buffer == NULL) {
-            if(!mp3_refill(m))
+            if(!mp3_refill(m)) {
                 return 0;
+            }
         }
         if(mad_frame_decode(&m->frame, &m->stream) == 0) {
             mad_synth_frame(&m->synth, &m->frame);
@@ -500,8 +522,9 @@ static int mp3_decode_frame(mp3_info_t *m) {
             return m->pcm_frames != 0;
         }
         if(m->stream.error == MAD_ERROR_BUFLEN) {
-            if(!mp3_refill(m))
+            if(!mp3_refill(m)) {
                 return 0;
+            }
         } else {
             if(m->stream.error == MAD_ERROR_NOMEM) {
                 m->finished = 1;
@@ -542,6 +565,198 @@ int mp3_process(mp3_info_t *m) {
         m->pcm_pos += frames;
     }
     return !m->finished;
+}
+
+static int opus_next_page(opus_info_t *i) {
+    uint8_t hdr[27];
+    int64_t granule = 0;
+    UINT br;
+
+    if(f_read(&i->fil, hdr, sizeof(hdr), &br) != FR_OK) {
+        return -2;
+    }
+    if(br != sizeof(hdr)) {
+        return 1;
+    }
+    if(memcmp(hdr, "OggS", 4) != 0 || hdr[4] != 0) {
+        return -2;
+    }
+
+    for(int k = 7; k >= 0; k--) {
+        granule = (granule << 8) | hdr[6 + k];
+    }
+
+    i->nseg = hdr[26];
+    i->seg_idx = 0;
+    if(f_read(&i->fil, i->lace, i->nseg, &br) != FR_OK || br != i->nseg) {
+        return -2;
+    }
+
+    if((hdr[5] & 0x04) && granule >= (int64_t)i->pre_skip) {
+        i->limit = ((granule - (int64_t)i->pre_skip) * OPUS_RATE) / 48000;
+    }
+
+    return 0;
+}
+
+static int opus_next_packet(opus_info_t *i, int discard) {
+    i->pkt->length = 0;
+
+    for(;;) {
+        uint8_t l;
+        UINT br;
+        int ret;
+
+        if(i->seg_idx >= i->nseg) {
+            ret = opus_next_page(i);
+            if(ret) {
+                return ret;
+            }
+            continue;
+        }
+
+        l = i->lace[i->seg_idx++];
+
+        if(discard) {
+            if(f_lseek(&i->fil, f_tell(&i->fil) + l) != FR_OK) {
+                return -2;
+            }
+        } else {
+            if(i->pkt->length + l > OPUS_MAX_PACKET_SIZE) {
+                return -3;
+            }
+            if(f_read(&i->fil, i->pkt->data + i->pkt->length, l, &br) != FR_OK || br != l) {
+                return -2;
+            }
+            i->pkt->length += l;
+        }
+
+        if(l < 255) {
+            return 0;
+        }
+    }
+}
+
+static int opus_parse_head(opus_info_t *i) {
+    const uint8_t *d = i->pkt->data;
+
+    if(i->pkt->length < 19 || memcmp(d, "OpusHead", 8) != 0) {
+        return -4;
+    }
+    if((d[8] >> 4) != 0) {
+        return -4;
+    }
+
+    i->file_channels = d[9];
+    if(d[18] != 0 || i->file_channels < 1 || i->file_channels > OPUS_CHANNELS) {
+        return -5;
+    }
+
+    i->pre_skip = (uint32_t)d[10] | ((uint32_t)d[11] << 8);
+    i->input_rate = (uint32_t)d[12] | ((uint32_t)d[13] << 8) | ((uint32_t)d[14] << 16) |
+                    ((uint32_t)d[15] << 24);
+    i->to_skip = (uint32_t)(((uint64_t)i->pre_skip * OPUS_RATE) / 48000u);
+    return 0;
+}
+
+static int opus_open(opus_info_t *i, const char *path) {
+    memset(i, 0, sizeof(*i));
+    i->limit = -1;
+    i->pkt = &opus_packets[0];
+
+    if(f_open(&i->fil, path, FA_READ) != FR_OK) {
+        return -1;
+    }
+
+    if(opus_decoder_ctl(opus_decoder, OPUS_RESET_STATE) != OPUS_OK) {
+        f_close(&i->fil);
+        return -6;
+    }
+
+    i->active = 1;
+    return 0;
+}
+
+static int opus_process(opus_info_t *i) {
+    int ret = 0;
+
+    while(i->active && (fifo_size(&i2s_tx_fifo) < (3 * I2S_TX_SAMPLES_HALF))) {
+        uint32_t wr;
+
+        if(i->pend_len == 0) {
+            int n;
+            int off = 0;
+            int cnt;
+
+            ret = opus_next_packet(i, i->stage == 1);
+            if(ret) {
+                if(ret > 0 && i->stage < 2) {
+                    ret = -2;
+                }
+                break;
+            }
+
+            if(i->stage == 0) {
+                ret = opus_parse_head(i);
+                if(ret) {
+                    break;
+                }
+                i->stage = 1;
+                continue;
+            }
+            if(i->stage == 1) {
+                i->stage = 2;
+                continue;
+            }
+            if(i->pkt->length == 0) {
+                continue;
+            }
+
+            n = opus_decode(opus_decoder, i->pkt->data, (opus_int32)i->pkt->length, opus_buffer,
+                            OPUS_MAX_FRAME_SAMPLES, 0);
+            if(n <= 0) {
+                continue;
+            }
+
+            if(i->to_skip) {
+                off = (n < (int)i->to_skip) ? n : (int)i->to_skip;
+                i->to_skip -= (uint32_t)off;
+            }
+            cnt = n - off;
+
+            if(i->limit >= 0 && i->emitted + cnt > i->limit) {
+                cnt = (i->limit > i->emitted) ? (int)(i->limit - i->emitted) : 0;
+            }
+
+            if(cnt <= 0) {
+                if(i->limit >= 0 && i->emitted >= i->limit) {
+                    ret = 1;
+                    break;
+                }
+                continue;
+            }
+
+            i->emitted += cnt;
+            i->pend = (const uint8_t *)(opus_buffer + off * OPUS_CHANNELS);
+            i->pend_len = (uint32_t)cnt * OPUS_CHANNELS * sizeof(int16_t);
+        }
+
+        wr = fifo_write(&i2s_tx_fifo, i->pend, i->pend_len);
+        i->pend += wr;
+        i->pend_len -= wr;
+
+        if(i->pend_len != 0) {
+            break;
+        }
+    }
+
+    if(ret) {
+        i->active = 0;
+        f_close(&i->fil);
+        return (ret > 0) ? 0 : ret;
+    }
+
+    return i->active;
 }
 
 int main() {
@@ -620,7 +835,13 @@ int main() {
     // }
     // i2s_tx_start(I2S_AUDIOFREQ_48K);
 
-    i2s_tx_start(I2S_AUDIOFREQ_8K);
+    const int r = opus_open(&opus_info, "file.opus");
+    while(r != 0) {
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    }
+    i2s_tx_start(I2S_AUDIOFREQ_48K);
+
+    // i2s_tx_start(I2S_AUDIOFREQ_8K);
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
@@ -629,7 +850,8 @@ int main() {
 
         // wav_process();
         // mp3_process(&mp3_info);
-        opus_process_packet();
+        opus_process(&opus_info);
+        // opus_process_packet();
 
         uart_loop(&uart2, ppp);
         sys_check_timeouts();
