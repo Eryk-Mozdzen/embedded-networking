@@ -66,6 +66,10 @@ static uint64_t opus_decoder_memory[OPUS_DECODER_MEMORY_SIZE / sizeof(uint64_t)]
 static OpusDecoder *opus_decoder = (OpusDecoder *)opus_decoder_memory;
 static int16_t opus_buffer[OPUS_CHANNELS * OPUS_MAX_FRAME_SAMPLES];
 
+static struct mad_stream mp3_stream;
+static struct mad_frame mp3_frame;
+static struct mad_synth mp3_synth;
+
 typedef struct {
     uint16_t channels;
     uint32_t sample_rate;
@@ -78,9 +82,6 @@ static FIL wav_file;
 
 typedef struct {
     FIL *file;
-    struct mad_stream stream;
-    struct mad_frame frame;
-    struct mad_synth synth;
     uint8_t input[MP3_INPUT_SIZE + MAD_BUFFER_GUARD];
     uint16_t pcm_frames;
     uint16_t pcm_pos;
@@ -454,19 +455,16 @@ FRESULT mp3_open(FIL *f, const char *path, mp3_info_t *m) {
 
     memset(m, 0, sizeof(*m));
     m->file = f;
-    mad_stream_init(&m->stream);
-    mad_frame_init(&m->frame);
-    mad_synth_init(&m->synth);
     return FR_OK;
 }
 
 static int mp3_refill(mp3_info_t *m) {
-    const uint8_t *next = m->stream.next_frame;
+    const uint8_t *next = mp3_stream.next_frame;
     unsigned int leftover = 0;
     UINT br = 0;
 
-    if(m->stream.buffer && next && (next <= m->stream.bufend)) {
-        leftover = (unsigned int)(m->stream.bufend - next);
+    if(mp3_stream.buffer && next && (next <= mp3_stream.bufend)) {
+        leftover = (unsigned int)(mp3_stream.bufend - next);
         memmove(m->input, next, leftover);
     }
 
@@ -491,7 +489,7 @@ static int mp3_refill(mp3_info_t *m) {
         return 0;
     }
 
-    mad_stream_buffer(&m->stream, m->input, length);
+    mad_stream_buffer(&mp3_stream, m->input, length);
     return 1;
 }
 
@@ -509,37 +507,37 @@ static int16_t mp3_to_s16(mad_fixed_t sample) {
 
 static int mp3_decode_frame(mp3_info_t *m) {
     while(!m->finished) {
-        if(m->stream.buffer == NULL) {
+        if(mp3_stream.buffer == NULL) {
             if(!mp3_refill(m)) {
                 return 0;
             }
         }
-        if(mad_frame_decode(&m->frame, &m->stream) == 0) {
-            mad_synth_frame(&m->synth, &m->frame);
-            struct mad_pcm *pcm = &m->synth.pcm;
+        if(mad_frame_decode(&mp3_frame, &mp3_stream) == 0) {
+            mad_synth_frame(&mp3_synth, &mp3_frame);
+            struct mad_pcm *pcm = &mp3_synth.pcm;
             m->pcm_frames = pcm->length;
             m->pcm_pos = 0;
             return m->pcm_frames != 0;
         }
-        if(m->stream.error == MAD_ERROR_BUFLEN) {
+        if(mp3_stream.error == MAD_ERROR_BUFLEN) {
             if(!mp3_refill(m)) {
                 return 0;
             }
         } else {
-            if(m->stream.error == MAD_ERROR_NOMEM) {
+            if(mp3_stream.error == MAD_ERROR_NOMEM) {
                 m->finished = 1;
                 return 0;
             }
-            if(m->stream.this_frame && m->stream.next_frame <= m->stream.this_frame) {
-                if(m->stream.this_frame + 1 >= m->stream.bufend) {
+            if(mp3_stream.this_frame && mp3_stream.next_frame <= mp3_stream.this_frame) {
+                if(mp3_stream.this_frame + 1 >= mp3_stream.bufend) {
                     if(!mp3_refill(m)) {
                         return 0;
                     }
                 } else {
-                    m->stream.next_frame = m->stream.this_frame + 1;
+                    mp3_stream.next_frame = mp3_stream.this_frame + 1;
                 }
             }
-            m->stream.error = MAD_ERROR_NONE;
+            mp3_stream.error = MAD_ERROR_NONE;
         }
     }
     return 0;
@@ -553,7 +551,7 @@ int mp3_process(mp3_info_t *m) {
             }
         }
 
-        struct mad_pcm *pcm = &m->synth.pcm;
+        struct mad_pcm *pcm = &mp3_synth.pcm;
         uint32_t frames = 1;
         for(uint32_t i = 0; i < frames; ++i) {
             uint32_t src = m->pcm_pos + i;
@@ -772,14 +770,18 @@ int main() {
 
     fifo_init(&i2s_tx_fifo);
 
-    const int opus_decoder_size = opus_decoder_get_size(2);
-    const int opus_decoder_status = opus_decoder_init(opus_decoder, OPUS_RATE, OPUS_CHANNELS);
-    if((opus_decoder_size <= 0) || (opus_decoder_size > (int)sizeof(opus_decoder_memory)) ||
-       (opus_decoder_status != OPUS_OK)) {
-        while(1) {
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-        }
-    }
+    mad_stream_init(&mp3_stream);
+    mad_frame_init(&mp3_frame);
+    mad_synth_init(&mp3_synth);
+
+    // const int opus_decoder_size = opus_decoder_get_size(2);
+    // const int opus_decoder_status = opus_decoder_init(opus_decoder, OPUS_RATE, OPUS_CHANNELS);
+    // if((opus_decoder_size <= 0) || (opus_decoder_size > (int)sizeof(opus_decoder_memory)) ||
+    //    (opus_decoder_status != OPUS_OK)) {
+    //     while(1) {
+    //         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    //     }
+    // }
 
     uart_init(&uart2, &huart2);
 
@@ -828,18 +830,18 @@ int main() {
     // }
     // i2s_tx_start(I2S_AUDIOFREQ_44K);
 
-    // FIL mp3_file;
-    // result = mp3_open(&mp3_file, "dywizjon_303.mp3", &mp3_info);
-    // while(result != FR_OK) {
-    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-    // }
-    // i2s_tx_start(I2S_AUDIOFREQ_48K);
-
-    const int r = opus_open(&opus_info, "file.opus");
-    while(r != 0) {
+    FIL mp3_file;
+    result = mp3_open(&mp3_file, "dywizjon_303.mp3", &mp3_info);
+    while(result != FR_OK) {
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     }
     i2s_tx_start(I2S_AUDIOFREQ_48K);
+
+    // const int r = opus_open(&opus_info, "file.opus");
+    // while(r != 0) {
+    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+    // }
+    // i2s_tx_start(I2S_AUDIOFREQ_48K);
 
     // i2s_tx_start(I2S_AUDIOFREQ_8K);
 
@@ -849,8 +851,8 @@ int main() {
         i2s_tx_process();
 
         // wav_process();
-        // mp3_process(&mp3_info);
-        opus_process(&opus_info);
+        mp3_process(&mp3_info);
+        // opus_process(&opus_info);
         // opus_process_packet();
 
         uart_loop(&uart2, ppp);
