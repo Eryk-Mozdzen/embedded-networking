@@ -30,7 +30,7 @@
 #define PPP_SUPPORT   1
 #define PPPOS_SUPPORT 1
 
-#define PBUF_POOL_SIZE 16
+#define PBUF_POOL_SIZE 8
 
 #define LWIP_MULTICAST_PING           1
 #define LWIP_BROADCAST_PING           1

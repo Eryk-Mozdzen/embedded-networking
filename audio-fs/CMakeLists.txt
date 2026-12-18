@@ -20,22 +20,22 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third-party/opus opus EXCLUDE_FROM_ALL)
 
-add_library(libmad STATIC
-    "../third-party/libmad/bit.c"
-    "../third-party/libmad/decoder.c"
-    "../third-party/libmad/fixed.c"
-    "../third-party/libmad/frame.c"
-    "../third-party/libmad/huffman.c"
-    "../third-party/libmad/layer3.c"
-    "../third-party/libmad/layer12.c"
-    "../third-party/libmad/stream.c"
-    "../third-party/libmad/synth.c"
-    "../third-party/libmad/timer.c"
-    "../third-party/libmad/version.c"
+add_library(mad STATIC
+    "../third-party/mad/bit.c"
+    "../third-party/mad/decoder.c"
+    "../third-party/mad/fixed.c"
+    "../third-party/mad/frame.c"
+    "../third-party/mad/huffman.c"
+    "../third-party/mad/layer3.c"
+    "../third-party/mad/layer12.c"
+    "../third-party/mad/stream.c"
+    "../third-party/mad/synth.c"
+    "../third-party/mad/timer.c"
+    "../third-party/mad/version.c"
 )
 
-target_include_directories(libmad PUBLIC
-    "../third-party/libmad"
+target_include_directories(mad PUBLIC
+    "../third-party/mad"
 )
 
 add_executable(${CMAKE_PROJECT_NAME}.elf
@@ -281,14 +281,14 @@ target_include_directories(${CMAKE_PROJECT_NAME}.elf PRIVATE
     "../third-party/lwip-ftp"
     "../third-party/lwip/src/include"
     "../third-party/FatFs/source"
-    "../third-party/libmad"
+    "../third-party/mad"
     "cubemx/Core/Inc"
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Inc"
     "cubemx/Drivers/CMSIS/Include"
     "cubemx/Drivers/CMSIS/Device/ST/STM32F4xx/Include"
 )
 
-target_compile_definitions(libmad PRIVATE
+target_compile_definitions(mad PRIVATE
     FPM_64BIT
     OPT_SPEED
     ASO_ZEROCHECK
@@ -314,7 +314,7 @@ target_compile_options(opus PRIVATE
     -fdata-sections
 )
 
-target_compile_options(libmad PRIVATE
+target_compile_options(mad PRIVATE
     -mcpu=cortex-m4
     -mthumb
     -mfpu=fpv4-sp-d16
@@ -371,7 +371,7 @@ target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE
 
 target_link_libraries(${CMAKE_PROJECT_NAME}.elf PRIVATE
     opus
-    libmad
+    mad
 )
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD

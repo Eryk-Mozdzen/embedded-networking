@@ -607,7 +607,7 @@ int main() {
     ftp_server_t *ftp_server = NULL;
     ftp_server_start(&ftp_server, &ftp_filesystem);
 
-    // result = wav_open("bad_apple4.wav");
+    // result = wav_open("bad_apple.wav");
     // while((result != FR_OK) || (wav_info.bits > 16)) {
     //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     // }
