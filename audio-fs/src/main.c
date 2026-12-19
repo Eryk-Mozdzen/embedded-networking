@@ -36,9 +36,9 @@
 #define I2S_TX_SAMPLES_HALF 1024
 #define I2S_RX_SAMPLES_HALF 1024
 
-#define PDM2PCM_CIC_ORDER  4
+#define PDM2PCM_CIC_ORDER  3
 #define PDM2PCM_DECIMATION 32
-#define PDM2PCM_FIR_TAPS   63
+#define PDM2PCM_FIR_TAPS   (sizeof(fir_coefficients) / sizeof(fir_coefficients[0]))
 #define PDM2PCM_FIR_GAIN   INT16_MAX
 
 static const int16_t fir_coefficients[] = {
@@ -441,7 +441,7 @@ static void pdm2pcm_init(pdm2pcm_t *state) {
 static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const uint32_t pdm_len) {
     for(uint32_t pdm = 0; pdm < pdm_len; pdm++) {
         for(uint32_t bit = 0; bit < 16; bit++) {
-            const int16_t pdm_sample = (pdm_buffer[pdm] & (1U << bit)) ? 1 : -1;
+            const int16_t pdm_sample = (pdm_buffer[pdm] & (1U << (15 - bit))) ? 1 : -1;
 
             for(uint32_t i = 0; i < PDM2PCM_CIC_ORDER; i++) {
                 const int64_t input = (i == 0) ? pdm_sample : state->integrators[i - 1];
@@ -471,7 +471,10 @@ static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const 
                     pcm_value = INT16_MIN;
                 }
 
-                state->fir[state->fir_index] = pcm_value;
+                const int16_t pcm_sample = pcm_value;
+                fifo_write(&i2s_rx_fifo, &pcm_sample, sizeof(pcm_sample));
+
+                /*state->fir[state->fir_index] = pcm_value;
 
                 int64_t accumulator = 0;
                 for(uint32_t i = 0; i < PDM2PCM_FIR_TAPS; i++) {
@@ -494,7 +497,7 @@ static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const 
                 }
 
                 const int16_t pcm_sample = output;
-                fifo_write(&i2s_rx_fifo, &pcm_sample, sizeof(pcm_sample));
+                fifo_write(&i2s_rx_fifo, &pcm_sample, sizeof(pcm_sample));*/
             }
         }
     }
