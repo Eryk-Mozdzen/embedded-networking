@@ -1,0 +1,124 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# dependencies = ["av", "numpy", "sounddevice"]
+# ///
+"""Receive Opus RTP over UDP and play it as 8 kHz, 16-bit mono audio.
+
+Run with:
+    uv run rtp_receiver.py <port>
+    uv run rtp_receiver.py <port> --bind 0.0.0.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import struct
+import sys
+import wave
+
+import av
+import numpy as np
+import sounddevice as sd
+
+
+SAMPLE_RATE = 8_000
+CHANNELS = 1
+RTP_PAYLOAD_TYPE = 96
+MAX_DATAGRAM = 65_535
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", type=int, help="UDP port to listen on")
+    parser.add_argument("--bind", default="0.0.0.0",
+                        help="local address to bind (default: all IPv4 interfaces)")
+    parser.add_argument("--wav", metavar="PATH",
+                        help="also record decoded audio as 8 kHz, 16-bit mono WAV")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
+    return args
+
+
+def extract_opus_payload(packet: bytes) -> bytes:
+    """Validate the RTP header and return its payload, accounting for extensions/padding."""
+    if len(packet) < 12:
+        raise ValueError("packet is shorter than the RTP header")
+    first, second = packet[0], packet[1]
+    if first >> 6 != 2:
+        raise ValueError("unsupported RTP version")
+    if (second & 0x7F) != RTP_PAYLOAD_TYPE:
+        raise ValueError(f"unexpected RTP payload type {second & 0x7F}")
+
+    offset = 12 + 4 * (first & 0x0F)
+    if offset > len(packet):
+        raise ValueError("truncated RTP CSRC list")
+    if first & 0x10:
+        if offset + 4 > len(packet):
+            raise ValueError("truncated RTP extension header")
+        extension_words = struct.unpack_from("!H", packet, offset + 2)[0]
+        offset += 4 + extension_words * 4
+        if offset > len(packet):
+            raise ValueError("truncated RTP extension data")
+
+    end = len(packet)
+    if first & 0x20:
+        padding = packet[-1]
+        if padding == 0 or padding > end - offset:
+            raise ValueError("invalid RTP padding")
+        end -= padding
+    if offset >= end:
+        raise ValueError("RTP packet contains no payload")
+    return packet[offset:end]
+
+
+def main() -> int:
+    args = parse_args()
+    family = socket.AF_INET6 if ":" in args.bind else socket.AF_INET
+    try:
+        decoder = av.CodecContext.create("opus", "r")
+        decoder.sample_rate = SAMPLE_RATE
+        decoder.layout = "mono"
+        decoder.open()
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        with socket.socket(family, socket.SOCK_DGRAM) as udp:
+            udp.bind((args.bind, args.port))
+            print(f"Listening on {args.bind}:{args.port} for Opus RTP (PT={RTP_PAYLOAD_TYPE}); "
+                  "playing 8 kHz, 16-bit mono. Press Ctrl-C to stop.", flush=True)
+            wav_file = wave.open(args.wav, "wb") if args.wav else None
+            try:
+                if wav_file:
+                    wav_file.setnchannels(CHANNELS)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(SAMPLE_RATE)
+                with sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=CHANNELS,
+                                        dtype="int16", blocksize=0) as output:
+                    while True:
+                        datagram, peer = udp.recvfrom(MAX_DATAGRAM)
+                        try:
+                            payload = extract_opus_payload(datagram)
+                            for frame in decoder.decode(av.Packet(payload)):
+                                for pcm_frame in resampler.resample(frame):
+                                    pcm = np.ascontiguousarray(pcm_frame.to_ndarray().T).tobytes()
+                                    output.write(pcm)
+                                    if wav_file:
+                                        wav_file.writeframesraw(pcm)
+                        except (ValueError, av.error.FFmpegError) as exc:
+                            print(f"Ignoring invalid RTP packet from {peer}: {exc}",
+                                  file=sys.stderr, flush=True)
+            finally:
+                if wav_file:
+                    wav_file.close()
+                    print(f"Saved WAV recording to {args.wav}", flush=True)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 0
+    except (OSError, sd.PortAudioError, av.error.FFmpegError) as exc:
+        print(f"RTP receiver failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
