@@ -364,10 +364,10 @@ int main() {
 
     audio_dev_init();
 
-    audio_sink_t *sink = NULL;
-    // audio_src_t *src = audio_src_create_file_wav("bad_apple.wav");
-    // audio_src_t *src = audio_src_create_file_mp3("dywizjon_303.mp3");
-    audio_src_t *src = audio_src_create_file_opus("file.opus");
+    audio_proc_t *sink = NULL;
+    // audio_proc_t *src = audio_proc_create_src_file_wav("bad_apple.wav");
+    // audio_proc_t *src = audio_proc_create_src_file_mp3("dywizjon_303.mp3");
+    audio_proc_t *src = audio_proc_create_src_file_opus("file.opus");
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
@@ -375,12 +375,12 @@ int main() {
         audio_dev_process();
 
         if(sink != NULL) {
-            audio_sink_process(sink);
+            audio_proc_process(sink);
         }
 
         if(src != NULL) {
-            if(audio_src_process(src)) {
-                audio_src_destroy(src);
+            if(audio_proc_process(src)) {
+                audio_proc_destroy(src);
                 src = NULL;
             }
         }

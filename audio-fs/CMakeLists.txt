@@ -41,8 +41,10 @@ target_include_directories(mad PUBLIC
 add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
     "src/audio_dev.c"
-    "src/audio_sink.c"
-    "src/audio_src.c"
+    "src/audio_proc.c"
+    "src/audio_proc_file_wav.c"
+    "src/audio_proc_file_mp3.c"
+    "src/audio_proc_file_opus.c"
     "src/sys.c"
     "src/fifo.c"
     "src/timer.c"
