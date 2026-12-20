@@ -200,50 +200,6 @@ static void uart_loop(uart_t *uart, ppp_pcb *ppp) {
     }
 }
 
-static void rtp_recv(void *arg,
-                     struct rtp_pcb *pcb,
-                     const struct rtp_packet *packet,
-                     const ip_addr_t *addr,
-                     u16_t port) {
-    (void)arg;
-    (void)pcb;
-    (void)addr;
-    (void)port;
-
-    if((packet->payload_type != OPUS_PAYLOAD_TYPE) || (packet->payload_length == 0) ||
-       (packet->payload_length > OPUS_MAX_PACKET_SIZE)) {
-        return;
-    }
-
-    uint8_t head = opus_packet_head;
-    uint8_t next = (uint8_t)((head + 1U) % OPUS_PACKET_QUEUE_SIZE);
-    if(next == opus_packet_tail) {
-        return;
-    }
-
-    opus_packets[head].length = packet->payload_length;
-    memcpy(opus_packets[head].data, packet->payload, packet->payload_length);
-    opus_packet_head = next;
-}
-
-static void opus_process_packet() {
-    uint8_t tail = opus_packet_tail;
-    if(tail == opus_packet_head) {
-        return;
-    }
-
-    opus_packet_t *packet = &opus_packets[tail];
-
-    const int frames = opus_decode(opus_decoder, packet->data, packet->length, opus_buffer,
-                                   OPUS_MAX_FRAME_SAMPLES, 0);
-
-    opus_packet_tail = (uint8_t)((tail + 1U) % OPUS_PACKET_QUEUE_SIZE);
-
-    if((frames > 0) && (frames <= OPUS_MAX_FRAME_SAMPLES)) {
-        fifo_write(&i2s_tx_fifo, (uint8_t *)opus_buffer, OPUS_CHANNELS * frames * sizeof(int16_t));
-    }
-}
-
 static void opus_process_sending() {
     while(fifo_size(&i2s_rx_fifo) > I2S_RX_SAMPLES_HALF) {
         int16_t pcm;
@@ -316,14 +272,10 @@ int main() {
     ppp_pcb *ppp = pppos_create(&netif1, uart_output, uart_link, &uart2);
     ppp_connect(ppp, 0);
 
-    struct rtp_pcb rtp;
-    rtp_init(&rtp, rtp_recv, NULL);
-    rtp_bind(&rtp, IP_ADDR_ANY, 5004);
-
-    rtp_init(&rtp_tx, NULL, NULL);
-    ip4_addr_t destination;
-    IP4_ADDR(&destination, 192, 168, 7, 1);
-    rtp_connect(&rtp_tx, &destination, 5004);
+    // rtp_init(&rtp_tx, NULL, NULL);
+    // ip4_addr_t destination;
+    // IP4_ADDR(&destination, 192, 168, 7, 1);
+    // rtp_connect(&rtp_tx, &destination, 5004);
 
     FRESULT result;
 
@@ -351,23 +303,13 @@ int main() {
     ftp_server_t *ftp_server = NULL;
     ftp_server_start(&ftp_server, &ftp_filesystem);
 
-    // const int r = opus_open(&opus_info, "file.opus");
-    // while(r != 0) {
-    //     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-    // }
-    // i2s_tx_start(I2S_AUDIOFREQ_48K);
-
-    // i2s_tx_start(I2S_AUDIOFREQ_8K);
-
-    // i2s_tx_start(I2S_AUDIOFREQ_48K);
-    // i2s_rx_start(I2S_AUDIOFREQ_48K);
-
     audio_dev_init();
 
     audio_proc_t *sink = NULL;
     // audio_proc_t *src = audio_proc_create_src_file_wav("bad_apple.wav");
     // audio_proc_t *src = audio_proc_create_src_file_mp3("dywizjon_303.mp3");
-    audio_proc_t *src = audio_proc_create_src_file_opus("file.opus");
+    // audio_proc_t *src = audio_proc_create_src_file_opus("file.opus");
+    audio_proc_t *src = audio_proc_create_src_stream();
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
