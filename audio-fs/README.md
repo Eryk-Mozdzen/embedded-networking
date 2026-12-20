@@ -2,7 +2,7 @@
 
 ## Audio IN available sinks
 
-- `.wav` file (48kHz, mono, 16bit)
+- `.wav` file (8kHz, mono, 16bit)
 - `.opus` file (???)
 - RTP over UDP (8kHz, mono, 16bit, OPUS encoded)
 

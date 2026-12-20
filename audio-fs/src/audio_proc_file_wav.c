@@ -8,7 +8,7 @@
 
 #include "audio.h"
 
-#define SINK_FREQUENCY     48000
+#define SINK_FREQUENCY     8000
 #define SINK_CHANNELS      1
 #define SINK_BITS          16
 #define SINK_WRITE_SAMPLES 512
@@ -246,7 +246,7 @@ audio_proc_t *audio_proc_create_sink_file_wav(const char *filepath) {
         return NULL;
     }
 
-    audio_dev_set_rate(AUDIO_DEV_IN, AUDIO_RATE_48);
+    audio_dev_set_rate(AUDIO_DEV_IN, AUDIO_RATE_8);
 
     return proc;
 }

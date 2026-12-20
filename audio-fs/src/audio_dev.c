@@ -10,6 +10,15 @@
 #define DMA_BUFFER_HALF_IN  1024
 
 #define PDM2PCM_CIC_ORDER 3
+#define PDM2PCM_FIR_TAPS  (sizeof(fir_coefficients) / sizeof(fir_coefficients[0]))
+#define PDM2PCM_FIR_GAIN  32767
+
+// TODO: only for 48kHz
+static const int64_t fir_coefficients[] = {
+    -103,  -114,  -142,  -188,  -251,  -331,  -426,   -533,  -651,  -776,  -905,  -1035, -1160,
+    -1278, -1385, -1477, -1552, -1608, -1642, +31114, -1642, -1608, -1552, -1477, -1385, -1278,
+    -1160, -1035, -905,  -776,  -651,  -533,  -426,   -331,  -251,  -188,  -142,  -114,  -103,
+};
 
 typedef struct {
     int64_t integrators[PDM2PCM_CIC_ORDER];
@@ -17,6 +26,8 @@ typedef struct {
     uint32_t decimation_value;
     uint32_t decimation_counter;
     int64_t gain;
+    int64_t fir[PDM2PCM_FIR_TAPS];
+    uint32_t fir_index;
 } pdm2pcm_t;
 
 extern I2C_HandleTypeDef hi2c1;
@@ -69,6 +80,10 @@ static void pdm2pcm_init(pdm2pcm_t *state, const uint32_t decimation_additional)
         state->combs[i] = 0;
         state->gain *= state->decimation_value;
     }
+    state->fir_index = 0;
+    for(uint32_t i = 0; i < PDM2PCM_FIR_TAPS; i++) {
+        state->fir[i] = 0;
+    }
 }
 
 static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const uint32_t pdm_len) {
@@ -104,7 +119,29 @@ static void pdm2pcm_process(pdm2pcm_t *state, const uint16_t *pdm_buffer, const 
                     pcm_value = INT16_MIN;
                 }
 
-                const int16_t pcm_sample = pcm_value;
+                state->fir[state->fir_index] = pcm_value;
+
+                int64_t accumulator = 0;
+                for(uint32_t i = 0; i < PDM2PCM_FIR_TAPS; i++) {
+                    const uint32_t index =
+                        (state->fir_index + PDM2PCM_FIR_TAPS - i) % PDM2PCM_FIR_TAPS;
+                    accumulator += (state->fir[index] * fir_coefficients[i]);
+                }
+
+                state->fir_index++;
+                if(state->fir_index >= PDM2PCM_FIR_TAPS) {
+                    state->fir_index = 0;
+                }
+
+                int64_t output = accumulator / PDM2PCM_FIR_GAIN;
+                if(output > INT16_MAX) {
+                    output = INT16_MAX;
+                }
+                if(output < INT16_MIN) {
+                    output = INT16_MIN;
+                }
+
+                const int16_t pcm_sample = output;
                 fifo_write(&in_fifo, &pcm_sample, sizeof(pcm_sample));
             }
         }
