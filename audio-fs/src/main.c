@@ -11,26 +11,13 @@
 #include <netif/etharp.h>
 #include <netif/ppp/ppp.h>
 #include <netif/ppp/pppos.h>
-#include <rtp_udp.h>
 
 #include <ff.h>
-#include <opus.h>
 
 #include "audio.h"
 #include "fifo.h"
 #include "ftp_fs.h"
 #include "timer.h"
-
-#define OPUS_PAYLOAD_TYPE      96
-#define OPUS_PACKET_QUEUE_SIZE 3
-#define OPUS_MAX_PACKET_SIZE   512
-#define OPUS_RATE              8000
-#define OPUS_CHANNELS 1
-#define OPUS_MAX_FRAME_SAMPLES    960
-#define OPUS_DECODER_MEMORY_SIZE  27064
-#define OPUS_ENCODER_MEMORY_SIZE  (24 * 1024)
-#define OPUS_ENCODER_PACKET_BYTES 512
-#define OPUS_ENCODER_PCM_SAMPLES  160
 
 extern UART_HandleTypeDef huart2;
 
@@ -46,29 +33,6 @@ void MX_TIM9_Init();
 void MX_USART2_UART_Init();
 
 // static uint8_t fs_work[FF_MAX_SS] __attribute__((aligned(4)));
-
-typedef struct {
-    uint16_t length;
-    uint8_t data[OPUS_MAX_PACKET_SIZE];
-} opus_packet_t;
-
-static opus_packet_t opus_packets[OPUS_PACKET_QUEUE_SIZE];
-static volatile uint8_t opus_packet_head;
-static volatile uint8_t opus_packet_tail;
-static uint64_t opus_decoder_memory[OPUS_DECODER_MEMORY_SIZE / sizeof(uint64_t)]
-    __attribute__((aligned(8), used));
-static OpusDecoder *opus_decoder = (OpusDecoder *)opus_decoder_memory;
-static int16_t opus_buffer[OPUS_CHANNELS * OPUS_MAX_FRAME_SAMPLES];
-
-static int16_t opus_encoder_pcm[OPUS_ENCODER_PCM_SAMPLES];
-static uint32_t opus_encoder_pcm_length;
-static uint8_t opus_encoder_packet[OPUS_ENCODER_PACKET_BYTES];
-static uint64_t opus_encoder_memory[OPUS_ENCODER_MEMORY_SIZE / sizeof(uint64_t)]
-    __attribute__((aligned(8), used));
-static OpusEncoder *opus_encoder = (OpusEncoder *)opus_encoder_memory;
-static struct rtp_pcb rtp_tx;
-static uint32_t rtp_timestamp;
-static uint16_t rtp_sequence_number;
 
 typedef struct {
     UART_HandleTypeDef *huart;
@@ -200,37 +164,6 @@ static void uart_loop(uart_t *uart, ppp_pcb *ppp) {
     }
 }
 
-static void opus_process_sending() {
-    while(fifo_size(&i2s_rx_fifo) > I2S_RX_SAMPLES_HALF) {
-        int16_t pcm;
-        while((opus_encoder_pcm_length < OPUS_ENCODER_PCM_SAMPLES) &&
-              fifo_read(&i2s_rx_fifo, &pcm, sizeof(pcm))) {
-            opus_encoder_pcm[opus_encoder_pcm_length] = pcm;
-            opus_encoder_pcm_length++;
-        }
-
-        if(opus_encoder_pcm_length >= OPUS_ENCODER_PCM_SAMPLES) {
-            opus_encoder_pcm_length = 0;
-
-            const int packet_length =
-                opus_encode(opus_encoder, opus_encoder_pcm, OPUS_ENCODER_PCM_SAMPLES,
-                            opus_encoder_packet, OPUS_ENCODER_PACKET_BYTES);
-
-            if(packet_length > 0) {
-                const struct rtp_packet_info info = {
-                    .payload_type = OPUS_PAYLOAD_TYPE,
-                    .timestamp = rtp_timestamp,
-                    .sequence_number = rtp_sequence_number,
-                    .ssrc = 0xDEADBEEF,
-                };
-                rtp_send(&rtp_tx, &info, opus_encoder_packet, packet_length, 0);
-                rtp_sequence_number++;
-                rtp_timestamp += OPUS_ENCODER_PCM_SAMPLES;
-            }
-        }
-    }
-}*/
-
 int main() {
     HAL_Init();
     SystemClock_Config();
@@ -244,25 +177,6 @@ int main() {
     MX_TIM9_Init();
     MX_USART2_UART_Init();
 
-    // const int opus_decoder_size = opus_decoder_get_size(OPUS_CHANNELS);
-    // const int opus_decoder_status = opus_decoder_init(opus_decoder, OPUS_RATE, OPUS_CHANNELS);
-    // if((opus_decoder_size <= 0) || (opus_decoder_size > (int)sizeof(opus_decoder_memory)) ||
-    //    (opus_decoder_status != OPUS_OK)) {
-    //     while(1) {
-    //         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-    //     }
-    // }
-
-    // const int opus_encoder_size = opus_encoder_get_size(OPUS_CHANNELS);
-    // const int opus_encoder_status = opus_encoder_init(opus_encoder, OPUS_RATE, OPUS_CHANNELS,
-    //                                                   OPUS_APPLICATION_RESTRICTED_LOWDELAY);
-    // if((opus_encoder_size <= 0) || (opus_encoder_size > (int)sizeof(opus_encoder_memory)) ||
-    //    (opus_encoder_status != OPUS_OK)) {
-    //     while(1) {
-    //         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-    //     }
-    // }
-
     uart_init(&uart2, &huart2);
 
     lwip_init();
@@ -271,11 +185,6 @@ int main() {
 
     ppp_pcb *ppp = pppos_create(&netif1, uart_output, uart_link, &uart2);
     ppp_connect(ppp, 0);
-
-    // rtp_init(&rtp_tx, NULL, NULL);
-    // ip4_addr_t destination;
-    // IP4_ADDR(&destination, 192, 168, 7, 1);
-    // rtp_connect(&rtp_tx, &destination, 5004);
 
     FRESULT result;
 
@@ -305,11 +214,14 @@ int main() {
 
     audio_dev_init();
 
-    audio_proc_t *sink = NULL;
+    // audio_proc_t *sink = NULL;
+    audio_proc_t *sink = audio_proc_create_sink_stream(192, 168, 7, 1, 5004);
+
+    audio_proc_t *src = NULL;
     // audio_proc_t *src = audio_proc_create_src_file_wav("bad_apple.wav");
     // audio_proc_t *src = audio_proc_create_src_file_mp3("dywizjon_303.mp3");
     // audio_proc_t *src = audio_proc_create_src_file_opus("file.opus");
-    audio_proc_t *src = audio_proc_create_src_stream();
+    // audio_proc_t *src = audio_proc_create_src_stream();
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 

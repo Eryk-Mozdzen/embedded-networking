@@ -167,56 +167,96 @@ void audio_dev_process() {
 }
 
 void audio_dev_set_rate(const audio_dev_t dev, const audio_rate_t rate) {
-    uint32_t plli2s_n;
-    uint32_t i2s_rate;
-    uint32_t decimation;
-
-    switch(rate) {
-        case AUDIO_RATE_8: {
-            plli2s_n = 205;
-            i2s_rate = I2S_AUDIOFREQ_8K;
-            decimation = 6;
-        } break;
-        case AUDIO_RATE_44_1: {
-            plli2s_n = 203;
-            i2s_rate = I2S_AUDIOFREQ_44K;
-            decimation = 1; // TODO: not quite
-        } break;
-        case AUDIO_RATE_48: {
-            plli2s_n = 197;
-            i2s_rate = I2S_AUDIOFREQ_48K;
-            decimation = 1;
-        } break;
-        default: {
-            return;
-        } break;
-    }
-
-    HAL_I2S_DMAStop(&hi2s2);
-    HAL_I2S_DMAStop(&hi2s3);
-
-    pdm2pcm_init(&pdm2pcm, decimation);
-
-    RCC_PeriphCLKInitTypeDef clk = {0};
-    clk.PeriphClockSelection = RCC_PERIPHCLK_I2S;
-    clk.PLLI2S.PLLI2SM = 4;
-    clk.PLLI2S.PLLI2SN = plli2s_n;
-    clk.PLLI2S.PLLI2SR = 4;
-    HAL_RCCEx_PeriphCLKConfig(&clk);
-
     if(dev == AUDIO_DEV_IN) {
+        uint32_t plli2s_n;
+        uint32_t i2s_rate;
+
+        switch(rate) {
+            case AUDIO_RATE_8: {
+                plli2s_n = 197;
+                i2s_rate = I2S_AUDIOFREQ_48K;
+                pdm2pcm_init(&pdm2pcm, 6);
+            } break;
+            case AUDIO_RATE_44_1: {
+                plli2s_n = 203;
+                i2s_rate = I2S_AUDIOFREQ_44K;
+                pdm2pcm_init(&pdm2pcm, 1); // TODO: not quite
+            } break;
+            case AUDIO_RATE_48: {
+                plli2s_n = 197;
+                i2s_rate = I2S_AUDIOFREQ_48K;
+                pdm2pcm_init(&pdm2pcm, 1);
+            } break;
+            default: {
+                return;
+            } break;
+        }
+
+        HAL_I2S_DMAStop(&hi2s2);
+        HAL_I2S_DMAStop(&hi2s3);
+
+        RCC_PeriphCLKInitTypeDef clk = {0};
+        clk.PeriphClockSelection = RCC_PERIPHCLK_I2S;
+        clk.PLLI2S.PLLI2SM = 4;
+        clk.PLLI2S.PLLI2SN = plli2s_n;
+        clk.PLLI2S.PLLI2SR = 4;
+        HAL_RCCEx_PeriphCLKConfig(&clk);
+
         hi2s2.Init.AudioFreq = i2s_rate;
+
+        HAL_I2S_Init(&hi2s2);
+        HAL_I2S_Init(&hi2s3);
+
+        in_flag = 0;
+        out_flag = 0;
+
+        HAL_I2S_Receive_DMA(&hi2s2, (uint16_t *)in_dma_buffer, 2 * DMA_BUFFER_HALF_IN);
+        HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)out_dma_buffer, 2 * DMA_BUFFER_HALF_OUT);
     }
-    HAL_I2S_Init(&hi2s2);
-    in_flag = 0;
-    HAL_I2S_Transmit_DMA(&hi2s2, (uint16_t *)in_dma_buffer, 2 * DMA_BUFFER_HALF_IN);
 
     if(dev == AUDIO_DEV_OUT) {
+        uint32_t plli2s_n;
+        uint32_t i2s_rate;
+
+        switch(rate) {
+            case AUDIO_RATE_8: {
+                plli2s_n = 205;
+                i2s_rate = I2S_AUDIOFREQ_8K;
+            } break;
+            case AUDIO_RATE_44_1: {
+                plli2s_n = 203;
+                i2s_rate = I2S_AUDIOFREQ_44K;
+            } break;
+            case AUDIO_RATE_48: {
+                plli2s_n = 197;
+                i2s_rate = I2S_AUDIOFREQ_48K;
+            } break;
+            default: {
+                return;
+            } break;
+        }
+
+        HAL_I2S_DMAStop(&hi2s2);
+        HAL_I2S_DMAStop(&hi2s3);
+
+        RCC_PeriphCLKInitTypeDef clk = {0};
+        clk.PeriphClockSelection = RCC_PERIPHCLK_I2S;
+        clk.PLLI2S.PLLI2SM = 4;
+        clk.PLLI2S.PLLI2SN = plli2s_n;
+        clk.PLLI2S.PLLI2SR = 4;
+        HAL_RCCEx_PeriphCLKConfig(&clk);
+
         hi2s3.Init.AudioFreq = i2s_rate;
+
+        HAL_I2S_Init(&hi2s2);
+        HAL_I2S_Init(&hi2s3);
+
+        in_flag = 0;
+        out_flag = 0;
+
+        HAL_I2S_Receive_DMA(&hi2s2, (uint16_t *)in_dma_buffer, 2 * DMA_BUFFER_HALF_IN);
+        HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)out_dma_buffer, 2 * DMA_BUFFER_HALF_OUT);
     }
-    HAL_I2S_Init(&hi2s3);
-    out_flag = 0;
-    HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)out_dma_buffer, 2 * DMA_BUFFER_HALF_OUT);
 }
 
 fifo_t *audio_dev_get_fifo(const audio_dev_t dev) {
