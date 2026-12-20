@@ -215,7 +215,8 @@ int main() {
     audio_dev_init();
 
     // audio_proc_t *sink = NULL;
-    audio_proc_t *sink = audio_proc_create_sink_stream(192, 168, 7, 1, 5004);
+    audio_proc_t *sink = audio_proc_create_sink_file_wav("recording.wav");
+    // audio_proc_t *sink = audio_proc_create_sink_stream(192, 168, 7, 1, 5004);
 
     audio_proc_t *src = NULL;
     // audio_proc_t *src = audio_proc_create_src_file_wav("bad_apple.wav");
@@ -224,6 +225,8 @@ int main() {
     // audio_proc_t *src = audio_proc_create_src_stream();
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
+
+    uint32_t start = HAL_GetTick();
 
     while(1) {
         audio_dev_process();
@@ -237,6 +240,14 @@ int main() {
                 audio_proc_destroy(src);
                 src = NULL;
             }
+        }
+
+        if((HAL_GetTick() - start) > 10000) {
+            if(sink != NULL) {
+                audio_proc_destroy(sink);
+                sink = NULL;
+            }
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
         }
 
         uart_loop(&uart2, ppp);

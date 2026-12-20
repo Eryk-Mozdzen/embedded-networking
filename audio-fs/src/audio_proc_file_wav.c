@@ -8,10 +8,15 @@
 
 #include "audio.h"
 
+#define SINK_FREQUENCY     48000
+#define SINK_CHANNELS      1
+#define SINK_BITS          16
+#define SINK_WRITE_SAMPLES 512
+
 typedef struct {
     FIL file;
     uint16_t channels;
-    uint32_t remaining;
+    uint32_t size;
 } file_wav_t;
 
 static bool src_process(void *data) {
@@ -25,7 +30,7 @@ static bool src_process(void *data) {
             if((res != FR_OK) || (br != sizeof(sample))) {
                 return false;
             }
-            wav->remaining -= br;
+            wav->size -= br;
             fifo_write(audio_dev_get_fifo(AUDIO_DEV_OUT), &sample, sizeof(sample));
         } else if(wav->channels == 2) {
             uint8_t sample[4];
@@ -33,17 +38,17 @@ static bool src_process(void *data) {
             if((res != FR_OK) || (br != sizeof(sample))) {
                 return false;
             }
-            wav->remaining -= br;
+            wav->size -= br;
             const int16_t l = (((int16_t)sample[1]) << 8) | (((int16_t)sample[0]));
             const int16_t r = (((int16_t)sample[3]) << 8) | (((int16_t)sample[2]));
             const int16_t mono = (l + r) / 2;
             fifo_write(audio_dev_get_fifo(AUDIO_DEV_OUT), &mono, sizeof(mono));
         }
-        if(wav->remaining == 0) {
+        if(wav->size == 0) {
             break;
         }
     }
-    return (wav->remaining == 0);
+    return (wav->size == 0);
 }
 
 static void src_destroy(void *data) {
@@ -135,7 +140,7 @@ audio_proc_t *audio_proc_create_src_file_wav(const char *filepath) {
                 free(data);
                 return NULL;
             }
-            data->remaining = size;
+            data->size = size;
             break;
         }
 
@@ -153,6 +158,95 @@ audio_proc_t *audio_proc_create_src_file_wav(const char *filepath) {
     }
 
     audio_dev_set_rate(AUDIO_DEV_OUT, rate);
+
+    return proc;
+}
+
+static bool sink_process(void *user) {
+    file_wav_t *data = user;
+
+    UINT br;
+    int16_t buffer[SINK_WRITE_SAMPLES];
+
+    while(fifo_size(audio_dev_get_fifo(AUDIO_DEV_IN)) > sizeof(buffer)) {
+        fifo_read(audio_dev_get_fifo(AUDIO_DEV_IN), buffer, sizeof(buffer));
+
+        f_write(&data->file, buffer, sizeof(buffer), &br);
+
+        data->size += sizeof(buffer);
+    }
+
+    return false;
+}
+
+static void sink_destroy(void *user) {
+    file_wav_t *data = user;
+
+    UINT br;
+
+    f_lseek(&data->file, 4);
+    const uint32_t FileSize = data->size + 44 - 8;
+    f_write(&data->file, &FileSize, sizeof(FileSize), &br);
+
+    f_lseek(&data->file, 40);
+    f_write(&data->file, &data->size, sizeof(data->size), &br);
+
+    f_close(&data->file);
+    free(data);
+}
+
+audio_proc_t *audio_proc_create_sink_file_wav(const char *filepath) {
+    file_wav_t *data = malloc(sizeof(file_wav_t));
+    if(data == NULL) {
+        return NULL;
+    }
+
+    data->size = 0;
+
+    UINT br;
+    FRESULT res;
+
+    res = f_open(&data->file, filepath, FA_CREATE_ALWAYS | FA_WRITE);
+    if(res != FR_OK) {
+        free(data);
+        return NULL;
+    }
+
+    const uint32_t Frequency = SINK_FREQUENCY;
+    const uint16_t NbrChannels = SINK_CHANNELS;
+    const uint16_t BitsPerSample = SINK_BITS;
+
+    f_write(&data->file, "RIFF", 4, &br);
+    const uint32_t FileSize = data->size + 44 - 8;
+    f_write(&data->file, &FileSize, sizeof(FileSize), &br);
+    f_write(&data->file, "WAVE", 4, &br);
+
+    // [Chunk describing the data format]
+    f_write(&data->file, "fmt ", 4, &br);
+    const uint32_t BlocSize = 24 - 8;
+    f_write(&data->file, &BlocSize, sizeof(BlocSize), &br);
+    const uint16_t AudioFormat = 1;
+    f_write(&data->file, &AudioFormat, sizeof(AudioFormat), &br);
+    f_write(&data->file, &NbrChannels, sizeof(NbrChannels), &br);
+    f_write(&data->file, &Frequency, sizeof(Frequency), &br);
+    const uint16_t BytePerBloc = NbrChannels * BitsPerSample / 8;
+    const uint32_t BytePerSec = Frequency * BytePerBloc;
+    f_write(&data->file, &BytePerSec, sizeof(BytePerSec), &br);
+    f_write(&data->file, &BytePerBloc, sizeof(BytePerBloc), &br);
+    f_write(&data->file, &BitsPerSample, sizeof(BitsPerSample), &br);
+
+    // [Chunk containing the sampled data]
+    f_write(&data->file, "data", 4, &br);
+    f_write(&data->file, &data->size, sizeof(data->size), &br);
+
+    audio_proc_t *proc = audio_proc_create(sink_process, sink_destroy, data);
+    if(proc == NULL) {
+        f_close(&data->file);
+        free(data);
+        return NULL;
+    }
+
+    audio_dev_set_rate(AUDIO_DEV_IN, AUDIO_RATE_48);
 
     return proc;
 }
