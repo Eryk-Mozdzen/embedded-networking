@@ -62,6 +62,7 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "cubemx/Core/Src/sysmem.c"
     "cubemx/Core/Src/system_stm32f4xx.c"
     "cubemx/startup_stm32f411xe.s"
+    "cubemx/PDM2PCM/App/pdm2pcm.c"
 
     "../third-party/lwip/src/api/api_lib.c"
     "../third-party/lwip/src/api/api_msg.c"
@@ -292,6 +293,7 @@ target_include_directories(${CMAKE_PROJECT_NAME}.elf PRIVATE
     "cubemx/Drivers/STM32F4xx_HAL_Driver/Inc"
     "cubemx/Drivers/CMSIS/Include"
     "cubemx/Drivers/CMSIS/Device/ST/STM32F4xx/Include"
+    "cubemx/Middlewares/ST/STM32_Audio/Addons/PDM/Inc"
 )
 
 target_compile_definitions(mad PRIVATE
@@ -378,6 +380,7 @@ target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE
 target_link_libraries(${CMAKE_PROJECT_NAME}.elf PRIVATE
     opus
     mad
+    ${CMAKE_SOURCE_DIR}/cubemx/Middlewares/ST/STM32_Audio/Addons/PDM/Lib/libPDMFilter_CM4_GCC_wc32.a
 )
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD

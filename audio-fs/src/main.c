@@ -31,6 +31,8 @@ void MX_I2S3_Init();
 void MX_SPI1_Init();
 void MX_TIM9_Init();
 void MX_USART2_UART_Init();
+void MX_CRC_Init();
+void MX_PDM2PCM_Init();
 
 // static uint8_t fs_work[FF_MAX_SS] __attribute__((aligned(4)));
 
@@ -176,6 +178,8 @@ int main() {
     MX_SPI1_Init();
     MX_TIM9_Init();
     MX_USART2_UART_Init();
+    MX_CRC_Init();
+    MX_PDM2PCM_Init();
 
     uart_init(&uart2, &huart2);
 

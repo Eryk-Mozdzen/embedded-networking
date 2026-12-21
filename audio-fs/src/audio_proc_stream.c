@@ -146,7 +146,7 @@ audio_proc_t *audio_proc_create_src_stream() {
 static bool sink_process(void *user) {
     sink_stream_t *data = user;
 
-    while(audio_dev_is_half_full(AUDIO_DEV_IN)) {
+    while(fifo_size(audio_dev_get_fifo(AUDIO_DEV_IN)) > 0) {
         int16_t pcm;
         while((data->pcm_length < SINK_OPUS_FRAME_SAMPLES) &&
               fifo_read(audio_dev_get_fifo(AUDIO_DEV_IN), &pcm, sizeof(pcm))) {
