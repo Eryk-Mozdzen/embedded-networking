@@ -12,9 +12,13 @@ Run with:
 from __future__ import annotations
 
 import argparse
+from collections import deque
+import queue
 import socket
 import struct
 import sys
+import threading
+import time
 import wave
 
 import av
@@ -26,6 +30,64 @@ SAMPLE_RATE = 8_000
 CHANNELS = 1
 RTP_PAYLOAD_TYPE = 96
 MAX_DATAGRAM = 65_535
+PLAYBACK_BUFFER_SECONDS = 0.15
+PLAYBACK_START_BUFFER_SECONDS = 0.04
+RTP_QUEUE_PACKETS = 3
+
+
+class PcmBuffer:
+    """Thread-safe playback FIFO that discards old audio when it falls behind."""
+
+    def __init__(self) -> None:
+        self.capacity = int(SAMPLE_RATE * PLAYBACK_BUFFER_SECONDS)
+        self.start_threshold = int(SAMPLE_RATE * PLAYBACK_START_BUFFER_SECONDS)
+        self.chunks: deque[np.ndarray] = deque()
+        self.samples = 0
+        self.started = False
+        self.dropped_samples = 0
+        self.lock = threading.Lock()
+
+    def put(self, pcm: np.ndarray) -> None:
+        # Own the samples: the decoded frame storage may be reused by PyAV.
+        chunk = np.asarray(pcm, dtype=np.int16).reshape(-1).copy()
+        if chunk.size == 0:
+            return
+        with self.lock:
+            self.chunks.append(chunk)
+            self.samples += chunk.size
+            excess = self.samples - self.capacity
+            self.dropped_samples += max(0, excess)
+            while excess > 0 and self.chunks:
+                oldest = self.chunks[0]
+                if oldest.size <= excess:
+                    self.chunks.popleft()
+                    self.samples -= oldest.size
+                    excess -= oldest.size
+                else:
+                    self.chunks[0] = oldest[excess:]
+                    self.samples -= excess
+                    excess = 0
+
+    def read_into(self, output: np.ndarray) -> None:
+        output.fill(0)
+        needed = output.size
+        written = 0
+        with self.lock:
+            if not self.started:
+                if self.samples < self.start_threshold:
+                    return
+                self.started = True
+            while needed and self.chunks:
+                chunk = self.chunks[0]
+                count = min(needed, chunk.size)
+                output[written:written + count] = chunk[:count]
+                written += count
+                needed -= count
+                self.samples -= count
+                if count == chunk.size:
+                    self.chunks.popleft()
+                else:
+                    self.chunks[0] = chunk[count:]
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,6 +97,8 @@ def parse_args() -> argparse.Namespace:
                         help="local address to bind (default: all IPv4 interfaces)")
     parser.add_argument("--wav", metavar="PATH",
                         help="also record decoded audio as 8 kHz, 16-bit mono WAV")
+    parser.add_argument("--stats", action="store_true",
+                        help="report receive and playback queue depth every 5 seconds")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
@@ -86,22 +150,67 @@ def main() -> int:
             udp.bind((args.bind, args.port))
             print(f"Listening on {args.bind}:{args.port} for Opus RTP (PT={RTP_PAYLOAD_TYPE}); "
                   "playing 8 kHz, 16-bit mono. Press Ctrl-C to stop.", flush=True)
+            packets: queue.Queue[tuple[bytes, tuple, float]] = queue.Queue(
+                maxsize=RTP_QUEUE_PACKETS)
+            dropped_packets = 0
+
+            def receive_packets() -> None:
+                nonlocal dropped_packets
+                while True:
+                    datagram, peer = udp.recvfrom(MAX_DATAGRAM)
+                    packet = (datagram, peer, time.monotonic())
+                    try:
+                        packets.put_nowait(packet)
+                    except queue.Full:
+                        # Drop the oldest packet only when the short receive
+                        # queue is full, keeping playback close to live audio.
+                        try:
+                            packets.get_nowait()
+                        except queue.Empty:
+                            pass
+                        else:
+                            dropped_packets += 1
+                        try:
+                            packets.put_nowait(packet)
+                        except queue.Full:
+                            pass
+
+            threading.Thread(target=receive_packets, daemon=True).start()
             wav_file = wave.open(args.wav, "wb") if args.wav else None
             try:
                 if wav_file:
                     wav_file.setnchannels(CHANNELS)
                     wav_file.setsampwidth(2)
                     wav_file.setframerate(SAMPLE_RATE)
+                pcm_buffer = PcmBuffer()
+
+                def play_callback(outdata, frames, _time_info, _status):
+                    pcm_buffer.read_into(np.frombuffer(outdata, dtype=np.int16, count=frames))
+
                 with sd.RawOutputStream(samplerate=SAMPLE_RATE, channels=CHANNELS,
-                                        dtype="int16", blocksize=0) as output:
+                                        dtype="int16", blocksize=0,
+                                        latency="low",
+                                        callback=play_callback) as output:
+                    last_stats = time.monotonic()
                     while True:
-                        datagram, peer = udp.recvfrom(MAX_DATAGRAM)
+                        datagram, peer, received_at = packets.get()
+                        if args.stats and time.monotonic() - last_stats >= 5:
+                            with pcm_buffer.lock:
+                                buffered_samples = pcm_buffer.samples
+                                dropped_samples = pcm_buffer.dropped_samples
+                            print(f"RTP queue: {packets.qsize()}/{RTP_QUEUE_PACKETS}; "
+                                  f"packet age: {time.monotonic() - received_at:.3f}s; "
+                                  f"playback queue: {buffered_samples / SAMPLE_RATE:.3f}s; "
+                                  f"dropped packets: {dropped_packets}; "
+                                  f"dropped audio: {dropped_samples / SAMPLE_RATE:.3f}s",
+                                  file=sys.stderr, flush=True)
+                            last_stats = time.monotonic()
                         try:
                             payload = extract_opus_payload(datagram)
                             for frame in decoder.decode(av.Packet(payload)):
                                 for pcm_frame in resampler.resample(frame):
                                     pcm = np.ascontiguousarray(pcm_frame.to_ndarray().T).tobytes()
-                                    output.write(pcm)
+                                    pcm_buffer.put(np.frombuffer(pcm, dtype=np.int16))
                                     if wav_file:
                                         wav_file.writeframesraw(pcm)
                         except (ValueError, av.error.FFmpegError) as exc:
