@@ -75,6 +75,7 @@ int main() {
 
     // audio_proc_t *sink = NULL;
     audio_proc_t *sink = audio_proc_create_sink_file_wav("recording.wav");
+    // audio_proc_t *sink = audio_proc_create_sink_file_opus("recording.opus");
     // audio_proc_t *sink = audio_proc_create_sink_stream(192, 168, 7, 1, 5004);
 
     audio_proc_t *src = NULL;

@@ -9,15 +9,21 @@
 
 #include "audio.h"
 
-#define FILE_OPUS_MAX_PACKET_SIZE 512
-#define FILE_OPUS_MAX_FRAME_SIZE  960
+#define SRC_OPUS_MAX_PACKET_SIZE 512
+#define SRC_OPUS_MAX_FRAME_SIZE  960
+
+#define SINK_OPUS_RATE        8000
+#define SINK_OPUS_CHANNELS    1
+#define SINK_OPUS_APPLICATION OPUS_APPLICATION_RESTRICTED_LOWDELAY
+#define SINK_OPUS_FRAME       160
+#define SINK_OPUS_PACKET_MAX  1275
 
 typedef struct {
     FIL file;
     OpusDecoder *decoder;
     uint32_t rate;
     uint32_t channels;
-    uint8_t packet_data[FILE_OPUS_MAX_PACKET_SIZE];
+    uint8_t packet_data[SRC_OPUS_MAX_PACKET_SIZE];
     uint32_t packet_length;
     int16_t *pcm;
     int64_t emitted;
@@ -31,9 +37,21 @@ typedef struct {
     uint8_t seg_idx;
     uint8_t active;
     uint8_t lace[255];
-} file_opus_t;
+} file_opus_src_t;
 
-static int next_page(file_opus_t *data) {
+typedef struct {
+    FIL file;
+    OpusEncoder *encoder;
+    int16_t pcm[SINK_OPUS_FRAME];
+    uint8_t packet[SINK_OPUS_PACKET_MAX];
+    uint16_t pcm_count;
+    uint16_t pre_skip;
+    uint32_t page_sequence;
+    uint64_t granule_position;
+    uint8_t failed;
+} file_opus_sink_t;
+
+static int next_page(file_opus_src_t *data) {
     UINT br;
 
     uint8_t hdr[27];
@@ -58,14 +76,14 @@ static int next_page(file_opus_t *data) {
         return -2;
     }
 
-    if((hdr[5] & 0x04) && granule >= (int64_t)data->pre_skip) {
+    if((hdr[5] & 0x04) && (granule >= (int64_t)data->pre_skip)) {
         data->limit = ((granule - (int64_t)data->pre_skip) * data->rate) / 48000;
     }
 
     return 0;
 }
 
-static int next_packet(file_opus_t *data, int discard) {
+static int next_packet(file_opus_src_t *data, int discard) {
     data->packet_length = 0;
 
     while(1) {
@@ -87,7 +105,7 @@ static int next_packet(file_opus_t *data, int discard) {
                 return -2;
             }
         } else {
-            if((data->packet_length + l) > FILE_OPUS_MAX_PACKET_SIZE) {
+            if((data->packet_length + l) > SRC_OPUS_MAX_PACKET_SIZE) {
                 return -3;
             }
             if((f_read(&data->file, data->packet_data + data->packet_length, l, &br) != FR_OK) ||
@@ -103,7 +121,7 @@ static int next_packet(file_opus_t *data, int discard) {
     }
 }
 
-static int parse_head(file_opus_t *data) {
+static int parse_head(file_opus_src_t *data) {
     const uint8_t *d = data->packet_data;
 
     if((data->packet_length < 19) || (memcmp(d, "OpusHead", 8) != 0)) {
@@ -126,7 +144,7 @@ static int parse_head(file_opus_t *data) {
 }
 
 static bool src_process(void *user) {
-    file_opus_t *data = user;
+    file_opus_src_t *data = user;
 
     int ret = 0;
 
@@ -156,7 +174,7 @@ static bool src_process(void *user) {
         }
 
         const int n = opus_decode(data->decoder, data->packet_data, data->packet_length, data->pcm,
-                                  FILE_OPUS_MAX_FRAME_SIZE, 0);
+                                  SRC_OPUS_MAX_FRAME_SIZE, 0);
         if(n <= 0) {
             continue;
         }
@@ -203,19 +221,19 @@ static bool src_process(void *user) {
 }
 
 static void src_destroy(void *user) {
-    file_opus_t *data = user;
+    file_opus_src_t *data = user;
     opus_decoder_destroy(data->decoder);
     free(data->pcm);
     free(data);
 }
 
 audio_proc_t *audio_proc_create_src_file_opus(const char *filepath) {
-    file_opus_t *data = malloc(sizeof(file_opus_t));
+    file_opus_src_t *data = malloc(sizeof(file_opus_src_t));
     if(data == NULL) {
         return NULL;
     }
 
-    memset(data, 0, sizeof(file_opus_t));
+    memset(data, 0, sizeof(file_opus_src_t));
 
     const FRESULT res = f_open(&data->file, filepath, FA_OPEN_EXISTING | FA_READ);
     if(res != FR_OK) {
@@ -227,7 +245,7 @@ audio_proc_t *audio_proc_create_src_file_opus(const char *filepath) {
     data->rate = 48000;
     data->channels = 2;
 
-    data->pcm = malloc(FILE_OPUS_MAX_FRAME_SIZE * data->channels * sizeof(int16_t));
+    data->pcm = malloc(SRC_OPUS_MAX_FRAME_SIZE * data->channels * sizeof(int16_t));
     if(data->pcm == NULL) {
         f_close(&data->file);
         free(data);
@@ -264,5 +282,190 @@ audio_proc_t *audio_proc_create_src_file_opus(const char *filepath) {
 
     audio_dev_set_rate(AUDIO_DEV_OUT, AUDIO_RATE_48);
 
+    return proc;
+}
+
+static int sink_write_page(file_opus_sink_t *data,
+                           const uint8_t *packet,
+                           uint16_t packet_length,
+                           uint8_t header_type,
+                           uint64_t granule_position) {
+    uint8_t header[27] = {
+        0,
+    };
+    uint8_t lacing[6];
+    uint8_t segments = 0;
+    uint16_t remaining = packet_length;
+    uint32_t crc = 0;
+
+    if(packet_length != 0) {
+        while(remaining >= 255) {
+            lacing[segments++] = 255;
+            remaining -= 255;
+        }
+        lacing[segments++] = (uint8_t)remaining;
+    }
+
+    memcpy(header, "OggS", 4);
+    header[5] = header_type;
+    for(unsigned i = 0; i < 8; i++) {
+        header[6 + i] = (uint8_t)(granule_position >> (i * 8));
+    }
+    header[14] = 'A';
+    header[15] = 'U';
+    header[16] = 'D';
+    header[17] = '0';
+    for(unsigned i = 0; i < 4; i++) {
+        header[18 + i] = (uint8_t)(data->page_sequence >> (i * 8));
+    }
+    data->page_sequence++;
+    header[26] = segments;
+
+    for(size_t i = 0; i < sizeof(header) + segments + packet_length; i++) {
+        uint8_t byte = (i < sizeof(header))              ? header[i]
+                       : (i < sizeof(header) + segments) ? lacing[i - sizeof(header)]
+                                                         : packet[i - sizeof(header) - segments];
+        crc ^= (uint32_t)byte << 24;
+        for(unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04c11db7u) : (crc << 1);
+        }
+    }
+    for(unsigned i = 0; i < 4; i++) {
+        header[22 + i] = (uint8_t)(crc >> (i * 8));
+    }
+
+    UINT written;
+    if((f_write(&data->file, header, sizeof(header), &written) != FR_OK) ||
+       (written != sizeof(header))) {
+        return 0;
+    }
+    if((segments != 0) &&
+       ((f_write(&data->file, lacing, segments, &written) != FR_OK) || (written != segments))) {
+        return 0;
+    }
+    if((packet_length != 0) && ((f_write(&data->file, packet, packet_length, &written) != FR_OK) ||
+                                (written != packet_length))) {
+        return 0;
+    }
+    return 1;
+}
+
+static int sink_encode_frame(file_opus_sink_t *data, uint16_t real_samples) {
+    const int packet_length =
+        opus_encode(data->encoder, data->pcm, SINK_OPUS_FRAME, data->packet, sizeof(data->packet));
+    if((packet_length <= 0) ||
+       (!sink_write_page(data, data->packet, (uint16_t)packet_length, 0,
+                         data->granule_position + (uint64_t)real_samples * 6u))) {
+        data->failed = 1;
+        return 0;
+    }
+    data->granule_position += (uint64_t)real_samples * 6u;
+    return 1;
+}
+
+static bool sink_process(void *user) {
+    file_opus_sink_t *data = user;
+    fifo_t *fifo = audio_dev_get_fifo(AUDIO_DEV_IN);
+
+    while(fifo_size(fifo) >= sizeof(int16_t)) {
+        if(!fifo_read(fifo, &data->pcm[data->pcm_count], sizeof(int16_t))) {
+            break;
+        }
+        data->pcm_count++;
+        if(data->pcm_count == SINK_OPUS_FRAME) {
+            if(!sink_encode_frame(data, SINK_OPUS_FRAME)) {
+                return false;
+            }
+            data->pcm_count = 0;
+        }
+    }
+    return false;
+}
+
+static void sink_destroy(void *user) {
+    file_opus_sink_t *data = user;
+    if((data->pcm_count != 0) && (data->failed == 0)) {
+        const uint16_t real_samples = data->pcm_count;
+        memset(data->pcm + data->pcm_count, 0,
+               (SINK_OPUS_FRAME - data->pcm_count) * sizeof(data->pcm[0]));
+        sink_encode_frame(data, real_samples);
+    }
+    if(data->failed == 0) {
+        sink_write_page(data, NULL, 0, 0x04, data->granule_position);
+    }
+    f_close(&data->file);
+    opus_encoder_destroy(data->encoder);
+    free(data);
+}
+
+audio_proc_t *audio_proc_create_sink_file_opus(const char *filepath) {
+    file_opus_sink_t *data = calloc(1, sizeof(*data));
+    if(data == NULL) {
+        return NULL;
+    }
+
+    if(f_open(&data->file, filepath, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+        free(data);
+        return NULL;
+    }
+
+    data->encoder =
+        opus_encoder_create(SINK_OPUS_RATE, SINK_OPUS_CHANNELS, SINK_OPUS_APPLICATION, NULL);
+    opus_int32 lookahead = 0;
+    if((data->encoder == NULL) || (opus_encoder_ctl(data->encoder, OPUS_RESET_STATE) != OPUS_OK) ||
+       (opus_encoder_ctl(data->encoder, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK) ||
+       (lookahead < 0) || ((lookahead * 6) > UINT16_MAX)) {
+        if(data->encoder != NULL) {
+            opus_encoder_destroy(data->encoder);
+        }
+        f_close(&data->file);
+        free(data);
+        return NULL;
+    }
+    data->pre_skip = (uint16_t)(lookahead * 6);
+    data->granule_position = data->pre_skip;
+
+    const uint8_t head[] = {
+        'O',
+        'p',
+        'u',
+        's',
+        'H',
+        'e',
+        'a',
+        'd',
+        1,
+        SINK_OPUS_CHANNELS,
+        (uint8_t)data->pre_skip,
+        (uint8_t)(data->pre_skip >> 8),
+        0x40,
+        0x1f,
+        0,
+        0,
+        0,
+        0,
+        0,
+    };
+    const uint8_t tags[] = {
+        'O', 'p', 'u', 's', 'T', 'a', 'g', 's', 7, 0, 0, 0,
+        'l', 'w', 'i', 'p', 'f', 's', '0', 0,   0, 0, 0,
+    };
+    if((!sink_write_page(data, head, sizeof(head), 0x02, 0)) ||
+       (!sink_write_page(data, tags, sizeof(tags), 0, 0))) {
+        opus_encoder_destroy(data->encoder);
+        f_close(&data->file);
+        free(data);
+        return NULL;
+    }
+
+    audio_proc_t *proc = audio_proc_create(sink_process, sink_destroy, data);
+    if(proc == NULL) {
+        opus_encoder_destroy(data->encoder);
+        f_close(&data->file);
+        free(data);
+        return NULL;
+    }
+
+    audio_dev_set_rate(AUDIO_DEV_IN, AUDIO_RATE_8);
     return proc;
 }
