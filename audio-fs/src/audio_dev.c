@@ -21,7 +21,6 @@ static fifo_t out_fifo;
 static volatile uint8_t out_flag = 0;
 
 static uint16_t in_dma_buffer[2 * DMA_BUFFER_HALF_IN];
-static uint16_t pdm2pcm_buffer[DMA_BUFFER_HALF_IN];
 static fifo_t in_fifo;
 static volatile uint8_t in_flag = 0;
 
@@ -99,22 +98,14 @@ void audio_dev_process() {
     if(in_flag & 0x01) {
         in_flag &= ~0x01;
         int16_t pcm[PDM2PCM_SAMPLES];
-        for(uint32_t i = 0; i < DMA_BUFFER_HALF_IN; ++i) {
-            const uint16_t pdm = in_dma_buffer[i];
-            pdm2pcm_buffer[i] = (uint16_t)((pdm << 8) | (pdm >> 8));
-        }
-        PDM_Filter(pdm2pcm_buffer, pcm, &PDM1_filter_handler);
+        PDM_Filter(&in_dma_buffer[0], pcm, &PDM1_filter_handler);
         fifo_write(&in_fifo, pcm, sizeof(pcm));
     }
 
     if(in_flag & 0x02) {
         in_flag &= ~0x02;
         int16_t pcm[PDM2PCM_SAMPLES];
-        for(uint32_t i = 0; i < DMA_BUFFER_HALF_IN; ++i) {
-            const uint16_t pdm = in_dma_buffer[DMA_BUFFER_HALF_IN + i];
-            pdm2pcm_buffer[i] = (uint16_t)((pdm << 8) | (pdm >> 8));
-        }
-        PDM_Filter(pdm2pcm_buffer, pcm, &PDM1_filter_handler);
+        PDM_Filter(&in_dma_buffer[DMA_BUFFER_HALF_IN], pcm, &PDM1_filter_handler);
         fifo_write(&in_fifo, pcm, sizeof(pcm));
     }
 }
@@ -224,10 +215,10 @@ fifo_t *audio_dev_get_fifo(const audio_dev_t dev) {
 bool audio_dev_is_half_full(const audio_dev_t dev) {
     switch(dev) {
         case AUDIO_DEV_IN: {
-            return (fifo_size(&in_fifo) > (2 * DMA_BUFFER_HALF_IN));
+            return (fifo_size(&in_fifo) > sizeof(in_fifo.buffer));
         } break;
         case AUDIO_DEV_OUT: {
-            return (fifo_size(&out_fifo) > (2 * DMA_BUFFER_HALF_OUT));
+            return (fifo_size(&out_fifo) > sizeof(out_fifo.buffer));
         } break;
     }
     return true;

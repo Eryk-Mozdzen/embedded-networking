@@ -195,7 +195,7 @@ audio_proc_t *audio_proc_create_sink_stream(const uint8_t ip1,
     }
 
     data->encoder =
-        opus_encoder_create(SRC_OPUS_RATE, SRC_OPUS_CHANNELS, SINK_OPUS_APPLICATION, NULL);
+        opus_encoder_create(SINK_OPUS_RATE, SINK_OPUS_CHANNELS, SINK_OPUS_APPLICATION, NULL);
     if(data->encoder == NULL) {
         free(data);
         return NULL;
