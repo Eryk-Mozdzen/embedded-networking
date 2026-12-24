@@ -51,10 +51,10 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/fifo.c"
     "src/timer.c"
     "src/diskio.c"
-    "src/ftp_fs.c"
+    "src/ftp_port.c"
     "../third-party/lwip-rtp/rtp.c"
     "../third-party/lwip-rtp/rtp_udp.c"
-    "../third-party/lwip-ftp/ftp_server.c"
+    "../third-party/lwip-ftp/ftp.c"
 
     "cubemx/Core/Src/main.c"
     "cubemx/Core/Src/stm32f4xx_hal_msp.c"

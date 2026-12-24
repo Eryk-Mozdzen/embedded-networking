@@ -6,7 +6,7 @@
 #include "lwip/sys.h"
 #include "lwip/timeouts.h"
 #include "netif/tapif.h"
-#include "rtp_udp.h"
+#include "lwip/rtp_udp.h"
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -4,19 +4,19 @@
 #include <string.h>
 
 #include <ff.h>
-#include <ftp_server.h>
 #include <lwip/def.h>
+#include <lwip/ftp.h>
 
-#include "ftp_fs.h"
+#include "ftp_port.h"
 
 #if FF_LFN_UNICODE != 0
 #error "The FTP filesystem adapter requires FF_LFN_UNICODE == 0"
 #endif
 
-#define FTP_FS_PATH_SIZE (FTP_PATH_MAX + 16U)
+#define FTP_PORT_PATH_SIZE (LWIP_FTP_PATH_MAX + 16U)
 
 static int
-make_fs_path(const ftp_fs_t *adapter, const char *path, TCHAR *result, size_t result_size) {
+make_fs_path(const ftp_port_t *adapter, const char *path, TCHAR *result, size_t result_size) {
     int length;
 
     if((adapter == NULL) || (adapter->volume == NULL) || (path == NULL)) {
@@ -27,9 +27,9 @@ make_fs_path(const ftp_fs_t *adapter, const char *path, TCHAR *result, size_t re
     return (length >= 0) && ((size_t)length < result_size);
 }
 
-static int ftp_fs_open(void *context, const char *path, const char *mode, void **file) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_open(void *context, const char *path, const char *mode, void **file) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR fatfs_path[FTP_PORT_PATH_SIZE];
     BYTE flags;
     unsigned int i;
 
@@ -48,8 +48,8 @@ static int ftp_fs_open(void *context, const char *path, const char *mode, void *
         return -1;
     }
 
-    for(i = 0; i < FTP_FS_MAX_OPEN_FILES; ++i) {
-        ftp_fs_file_t *slot = &adapter->files[i];
+    for(i = 0; i < FTP_PORT_MAX_OPEN_FILES; ++i) {
+        ftp_port_file_t *slot = &adapter->files[i];
         if(!slot->in_use) {
             FRESULT result = f_open(&slot->handle, fatfs_path, flags);
             if(result != FR_OK) {
@@ -65,7 +65,7 @@ static int ftp_fs_open(void *context, const char *path, const char *mode, void *
 }
 
 static int
-ftp_fs_read(void *context, void *file, void *buffer, size_t capacity, size_t *read_count) {
+ftp_port_read(void *context, void *file, void *buffer, size_t capacity, size_t *read_count) {
     UINT bytes_to_read;
     UINT bytes_read = 0;
     FRESULT result;
@@ -82,7 +82,7 @@ ftp_fs_read(void *context, void *file, void *buffer, size_t capacity, size_t *re
 }
 
 static int
-ftp_fs_write(void *context, void *file, const void *buffer, size_t length, size_t *written_count) {
+ftp_port_write(void *context, void *file, const void *buffer, size_t length, size_t *written_count) {
     UINT bytes_to_write;
     UINT bytes_written = 0;
     FRESULT result;
@@ -98,7 +98,7 @@ ftp_fs_write(void *context, void *file, const void *buffer, size_t length, size_
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_seek(void *context, void *file, uint32_t offset) {
+static int ftp_port_seek(void *context, void *file, uint32_t offset) {
     FRESULT result;
 
     LWIP_UNUSED_ARG(context);
@@ -109,8 +109,8 @@ static int ftp_fs_seek(void *context, void *file, uint32_t offset) {
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_close(void *context, void *file) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
+static int ftp_port_close(void *context, void *file) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
     unsigned int i;
     FRESULT result;
 
@@ -119,7 +119,7 @@ static int ftp_fs_close(void *context, void *file) {
     }
 
     result = f_close((FIL *)file);
-    for(i = 0; i < FTP_FS_MAX_OPEN_FILES; ++i) {
+    for(i = 0; i < FTP_PORT_MAX_OPEN_FILES; ++i) {
         if(&adapter->files[i].handle == file) {
             adapter->files[i].in_use = 0;
             break;
@@ -128,9 +128,9 @@ static int ftp_fs_close(void *context, void *file) {
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_stat(void *context, const char *path, uint32_t *size, int *is_directory) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_stat(void *context, const char *path, uint32_t *size, int *is_directory) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR fatfs_path[FTP_PORT_PATH_SIZE];
     FILINFO info;
     FRESULT result;
 
@@ -163,9 +163,9 @@ static int ftp_fs_stat(void *context, const char *path, uint32_t *size, int *is_
     return 0;
 }
 
-static int ftp_fs_mkdir(void *context, const char *path) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_mkdir(void *context, const char *path) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR fatfs_path[FTP_PORT_PATH_SIZE];
     FRESULT result;
 
     if(!make_fs_path(adapter, path, fatfs_path, sizeof(fatfs_path))) {
@@ -175,9 +175,9 @@ static int ftp_fs_mkdir(void *context, const char *path) {
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_remove(void *context, const char *path) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_remove(void *context, const char *path) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR fatfs_path[FTP_PORT_PATH_SIZE];
     FRESULT result;
 
     if(!make_fs_path(adapter, path, fatfs_path, sizeof(fatfs_path))) {
@@ -187,10 +187,10 @@ static int ftp_fs_remove(void *context, const char *path) {
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_rename(void *context, const char *old_path, const char *new_path) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR old_fatfs_path[FTP_FS_PATH_SIZE];
-    TCHAR new_fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_rename(void *context, const char *old_path, const char *new_path) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR old_fatfs_path[FTP_PORT_PATH_SIZE];
+    TCHAR new_fatfs_path[FTP_PORT_PATH_SIZE];
     FRESULT result;
 
     if(!make_fs_path(adapter, old_path, old_fatfs_path, sizeof(old_fatfs_path)) ||
@@ -201,9 +201,9 @@ static int ftp_fs_rename(void *context, const char *old_path, const char *new_pa
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-static int ftp_fs_opendir(void *context, const char *path, void **directory) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
-    TCHAR fatfs_path[FTP_FS_PATH_SIZE];
+static int ftp_port_opendir(void *context, const char *path, void **directory) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
+    TCHAR fatfs_path[FTP_PORT_PATH_SIZE];
     unsigned int i;
 
     if((adapter == NULL) || (directory == NULL) ||
@@ -211,8 +211,8 @@ static int ftp_fs_opendir(void *context, const char *path, void **directory) {
         return -1;
     }
 
-    for(i = 0; i < FTP_FS_MAX_OPEN_DIRS; ++i) {
-        ftp_fs_dir_t *slot = &adapter->dirs[i];
+    for(i = 0; i < FTP_PORT_MAX_OPEN_DIRS; ++i) {
+        ftp_port_dir_t *slot = &adapter->dirs[i];
         if(!slot->in_use) {
             FRESULT result = f_opendir(&slot->handle, fatfs_path);
             if(result != FR_OK) {
@@ -227,7 +227,7 @@ static int ftp_fs_opendir(void *context, const char *path, void **directory) {
     return -1;
 }
 
-static int ftp_fs_readdir(void *context,
+static int ftp_port_readdir(void *context,
                           void *directory,
                           char *name,
                           size_t name_capacity,
@@ -261,8 +261,8 @@ static int ftp_fs_readdir(void *context,
     return 1;
 }
 
-static int ftp_fs_closedir(void *context, void *directory) {
-    ftp_fs_t *adapter = (ftp_fs_t *)context;
+static int ftp_port_closedir(void *context, void *directory) {
+    ftp_port_t *adapter = (ftp_port_t *)context;
     unsigned int i;
     FRESULT result;
 
@@ -271,7 +271,7 @@ static int ftp_fs_closedir(void *context, void *directory) {
     }
 
     result = f_closedir((DIR *)directory);
-    for(i = 0; i < FTP_FS_MAX_OPEN_DIRS; ++i) {
+    for(i = 0; i < FTP_PORT_MAX_OPEN_DIRS; ++i) {
         if(&adapter->dirs[i].handle == directory) {
             adapter->dirs[i].in_use = 0;
             break;
@@ -280,20 +280,20 @@ static int ftp_fs_closedir(void *context, void *directory) {
     return (result == FR_OK) ? 0 : (int)result;
 }
 
-void ftp_fs_init(ftp_fs_t *adapter, ftp_fs_ops_t *filesystem, const char *volume) {
+void ftp_port_init(ftp_port_t *adapter, ftp_fs_ops_t *filesystem, const char *volume) {
     memset(adapter, 0, sizeof(*adapter));
     adapter->volume = volume;
     filesystem->context = adapter;
-    filesystem->open = ftp_fs_open;
-    filesystem->read = ftp_fs_read;
-    filesystem->write = ftp_fs_write;
-    filesystem->seek = ftp_fs_seek;
-    filesystem->close = ftp_fs_close;
-    filesystem->stat = ftp_fs_stat;
-    filesystem->mkdir = ftp_fs_mkdir;
-    filesystem->remove = ftp_fs_remove;
-    filesystem->rename = ftp_fs_rename;
-    filesystem->opendir = ftp_fs_opendir;
-    filesystem->readdir = ftp_fs_readdir;
-    filesystem->closedir = ftp_fs_closedir;
+    filesystem->open = ftp_port_open;
+    filesystem->read = ftp_port_read;
+    filesystem->write = ftp_port_write;
+    filesystem->seek = ftp_port_seek;
+    filesystem->close = ftp_port_close;
+    filesystem->stat = ftp_port_stat;
+    filesystem->mkdir = ftp_port_mkdir;
+    filesystem->remove = ftp_port_remove;
+    filesystem->rename = ftp_port_rename;
+    filesystem->opendir = ftp_port_opendir;
+    filesystem->readdir = ftp_port_readdir;
+    filesystem->closedir = ftp_port_closedir;
 }

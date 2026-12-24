@@ -3,7 +3,7 @@
  * RTP-over-UDP session API for lwIP's raw UDP interface.
  */
 
-#include "rtp_udp.h"
+#include "lwip/rtp_udp.h"
 
 #if LWIP_UDP
 

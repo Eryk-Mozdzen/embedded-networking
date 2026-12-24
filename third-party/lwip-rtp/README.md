@@ -4,7 +4,7 @@ This add-on provides RTP version 2 packet serialization, parsing, sequence
 validation, interval loss fraction calculations, and an RTP-over-UDP session
 wrapper using lwIP's raw UDP API. It uses lwIP's `u8_t`/`u16_t`/`u32_t`,
 `err_t`, pbuf, and UDP conventions. Add `rtp.c` and `rtp_udp.c` to your
-application build and include `rtp_udp.h`; no lwIP source changes are needed.
+application build and include `third-party/lwip-rtp` and use `<lwip/rtp_udp.h>`; no lwIP source changes are needed.
 
 Each `struct rtp_pcb` owns one UDP PCB, so create one session per RTP flow.
 The wrapper receives UDP datagrams, validates RTP packets, frees the incoming

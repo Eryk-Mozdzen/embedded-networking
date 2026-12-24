@@ -28,7 +28,7 @@
 
 #include "lwip/ip_addr.h"
 #include "lwip/udp.h"
-#include "rtp.h"
+#include "lwip/rtp.h"
 
 #ifdef __cplusplus
 extern "C" {

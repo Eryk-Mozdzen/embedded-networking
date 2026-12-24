@@ -1,13 +1,13 @@
 #include <stm32f4xx_hal.h>
 
-#include <ftp_server.h>
+#include <lwip/ftp.h>
 #include <lwip/init.h>
 #include <lwip/timeouts.h>
 
 #include <ff.h>
 
 #include "audio.h"
-#include "ftp_fs.h"
+#include "ftp_port.h"
 #include "pppos.h"
 
 void SystemClock_Config();
@@ -65,11 +65,11 @@ int main() {
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
     }
 
-    static ftp_fs_t ftp_fs;
-    static ftp_fs_ops_t ftp_filesystem;
-    ftp_fs_init(&ftp_fs, &ftp_filesystem, "SD");
+    static ftp_port_t ftp_port;
+    static ftp_fs_ops_t ftp_port_filesystem;
+    ftp_port_init(&ftp_port, &ftp_port_filesystem, "SD");
     ftp_server_t *ftp_server = NULL;
-    ftp_server_start(&ftp_server, &ftp_filesystem);
+    ftp_server_start(&ftp_server, &ftp_port_filesystem);
 
     audio_dev_init();
 

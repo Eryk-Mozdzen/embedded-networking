@@ -3,7 +3,7 @@
  * FTP server implementation using the lwIP TCP raw API.
  */
 
-#include "ftp_server.h"
+#include <lwip/ftp.h>
 
 #include "lwip/def.h"
 #include "lwip/mem.h"
@@ -13,14 +13,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FTP_SESSIONS 2
-#define FTP_LINE_SIZE 300
-#define FTP_IO_SIZE 512U
-#define FTP_LIST_LINE 192
+#define LWIP_FTP_SESSIONS 2
+#define LWIP_FTP_LINE_SIZE 300
+#define LWIP_FTP_IO_SIZE 512U
+#define LWIP_FTP_LIST_LINE 192
 
 /* Transfers are polled serially from the lwIP core context. Keep this buffer
  * out of the small embedded task/main stack used while reading from storage. */
-static u8_t ftp_io_buffer[FTP_IO_SIZE];
+static u8_t ftp_io_buffer[LWIP_FTP_IO_SIZE];
 
 typedef enum { XFER_NONE, XFER_RETR, XFER_STOR, XFER_APPE, XFER_LIST, XFER_NLST } xfer_t;
 typedef struct ftp_session ftp_session_t;
@@ -29,7 +29,7 @@ struct ftp_session {
   struct tcp_pcb *control, *data_listener, *data;
   ip_addr_t active_address;
   u16_t active_port, passive_port;
-  char line[FTP_LINE_SIZE], cwd[FTP_PATH_MAX], rename_from[FTP_PATH_MAX];
+  char line[LWIP_FTP_LINE_SIZE], cwd[LWIP_FTP_PATH_MAX], rename_from[LWIP_FTP_PATH_MAX];
   size_t line_length;
   void *file, *directory;
   xfer_t transfer;
@@ -39,7 +39,7 @@ struct ftp_session {
 struct ftp_server {
   struct tcp_pcb *listener;
   ftp_fs_ops_t fs;
-  ftp_session_t sessions[FTP_SESSIONS];
+  ftp_session_t sessions[LWIP_FTP_SESSIONS];
 };
 
 static void control_close(ftp_session_t *s);
@@ -49,7 +49,7 @@ static void ftp_server_poll(ftp_server_t *s);
 static void ftp_server_poll_timeout(void *arg) {
   ftp_server_t *s = (ftp_server_t *)arg;
   ftp_server_poll(s);
-  sys_timeout(FTP_SERVER_POLL_INTERVAL_MS, ftp_server_poll_timeout, s);
+  sys_timeout(LWIP_FTP_POLL_INTERVAL_MS, ftp_server_poll_timeout, s);
 }
 
 static void reply(ftp_session_t *s, const char *message) {
@@ -63,7 +63,7 @@ static void reply(ftp_session_t *s, const char *message) {
 }
 
 static int make_path(ftp_session_t *s, const char *input, char *out, size_t capacity) {
-  char tmp[FTP_PATH_MAX];
+  char tmp[LWIP_FTP_PATH_MAX];
   size_t base = 0, i = 0;
   if (!input || !*input)
     input = ".";
@@ -264,7 +264,7 @@ static err_t data_connected(void *arg, struct tcp_pcb *pcb, err_t err) {
 }
 
 static int send_list_entry(ftp_session_t *s) {
-  char name[FTP_NAME_MAX], line[FTP_LIST_LINE];
+  char name[LWIP_FTP_NAME_MAX], line[LWIP_FTP_LIST_LINE];
   uint32_t size = 0;
   int dir = 0;
   int rc;
@@ -314,7 +314,7 @@ static void transfer_step(ftp_session_t *s) {
   }
   if (s->transfer == XFER_LIST || s->transfer == XFER_NLST) {
     int rc;
-    if (tcp_sndbuf(s->data) < FTP_LIST_LINE)
+    if (tcp_sndbuf(s->data) < LWIP_FTP_LIST_LINE)
       return;
     rc = send_list_entry(s);
     if (rc == 0)
@@ -323,7 +323,7 @@ static void transfer_step(ftp_session_t *s) {
 }
 
 static void start_transfer(ftp_session_t *s, xfer_t type, const char *argument) {
-  char path[FTP_PATH_MAX];
+  char path[LWIP_FTP_PATH_MAX];
   uint32_t size = 0;
   int isdir = 0;
   err_t err;
@@ -394,7 +394,7 @@ static void start_transfer(ftp_session_t *s, xfer_t type, const char *argument) 
   tcp_arg(s->data, s);
   tcp_err(s->data, NULL);
   tcp_recv(s->data, data_recv);
-  (void)tcp_bind(s->data, IP_ADDR_ANY, FTP_ACTIVE_DATA_PORT);
+  (void)tcp_bind(s->data, IP_ADDR_ANY, LWIP_FTP_ACTIVE_DATA_PORT);
   err = tcp_connect(s->data, &s->active_address, s->active_port, data_connected);
   if (err != ERR_OK) {
     tcp_abort(s->data);
@@ -468,7 +468,7 @@ static int parse_port(const char *arg, ip_addr_t *addr, u16_t *port) {
 
 static void command(ftp_session_t *s, char *line) {
   char *arg = line, *space;
-  char path[FTP_PATH_MAX];
+  char path[LWIP_FTP_PATH_MAX];
   uint32_t size = 0;
   int dir = 0;
   while (*arg == ' ')
@@ -487,7 +487,7 @@ static void command(ftp_session_t *s, char *line) {
       if (*p >= 'a' && *p <= 'z')
         *p = (char)(*p - 'a' + 'A');
   }
-#if FTP_LOGIN_REQUIRED
+#if LWIP_FTP_LOGIN_REQUIRED
   if (strcmp(arg, "USER") && strcmp(arg, "PASS") && strcmp(arg, "QUIT") && strcmp(arg, "HELP") &&
       strcmp(arg, "SYST") && !s->logged_in) {
     s->user_pending = 0;
@@ -502,7 +502,7 @@ static void command(ftp_session_t *s, char *line) {
     s->user_pending = 1;
     reply(s, "331 Password required.\r\n");
   } else if (!strcmp(arg, "PASS")) {
-#if FTP_LOGIN_REQUIRED
+#if LWIP_FTP_LOGIN_REQUIRED
     if (!s->user_pending) {
       reply(s, "503 Login with USER first.\r\n");
       return;
@@ -527,7 +527,7 @@ static void command(ftp_session_t *s, char *line) {
     reply(s,
           (!strcmp(space, "F") || !strcmp(space, "S")) ? "200 Okay.\r\n" : "504 Unsupported.\r\n");
   else if (!strcmp(arg, "PWD") || !strcmp(arg, "XPWD")) {
-    char out[FTP_PATH_MAX + 48];
+    char out[LWIP_FTP_PATH_MAX + 48];
     (void)snprintf(out, sizeof(out), "257 \"%s\" is the current directory.\r\n", s->cwd);
     reply(s, out);
   } else if (!strcmp(arg, "CWD") || !strcmp(arg, "CDUP")) {
@@ -673,7 +673,7 @@ static err_t control_accept(void *arg, struct tcp_pcb *pcb, err_t err) {
   ftp_server_t *server = (ftp_server_t *)arg;
   unsigned i;
   LWIP_UNUSED_ARG(err);
-  for (i = 0; i < FTP_SESSIONS; i++)
+  for (i = 0; i < LWIP_FTP_SESSIONS; i++)
     if (!server->sessions[i].control) {
       ftp_session_t *s = &server->sessions[i];
       memset(s, 0, sizeof(*s));
@@ -707,7 +707,7 @@ err_t ftp_server_start(ftp_server_t **out, const ftp_fs_ops_t *fs) {
     mem_free(s);
     return ERR_MEM;
   }
-  err = tcp_bind(pcb, IP_ADDR_ANY, FTP_CONTROL_PORT);
+  err = tcp_bind(pcb, IP_ADDR_ANY, LWIP_FTP_CONTROL_PORT);
   if (err != ERR_OK) {
     tcp_abort(pcb);
     mem_free(s);
@@ -722,7 +722,7 @@ err_t ftp_server_start(ftp_server_t **out, const ftp_fs_ops_t *fs) {
   tcp_arg(s->listener, s);
   tcp_accept(s->listener, control_accept);
   *out = s;
-  sys_timeout(FTP_SERVER_POLL_INTERVAL_MS, ftp_server_poll_timeout, s);
+  sys_timeout(LWIP_FTP_POLL_INTERVAL_MS, ftp_server_poll_timeout, s);
   return ERR_OK;
 }
 
@@ -736,7 +736,7 @@ void ftp_server_stop(ftp_server_t *s) {
     tcp_accept(s->listener, NULL);
     tcp_close(s->listener);
   }
-  for (i = 0; i < FTP_SESSIONS; i++)
+  for (i = 0; i < LWIP_FTP_SESSIONS; i++)
     control_close(&s->sessions[i]);
   mem_free(s);
 }
@@ -745,6 +745,6 @@ static void ftp_server_poll(ftp_server_t *s) {
   unsigned i;
   if (!s)
     return;
-  for (i = 0; i < FTP_SESSIONS; i++)
+  for (i = 0; i < LWIP_FTP_SESSIONS; i++)
     transfer_step(&s->sessions[i]);
 }

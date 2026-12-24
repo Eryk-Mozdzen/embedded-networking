@@ -3,8 +3,8 @@
  * FTP server API.
  */
 
-#ifndef LWIP_HDR_FTP_SERVER_H
-#define LWIP_HDR_FTP_SERVER_H
+#ifndef LWIP_HDR_FTP_H
+#define LWIP_HDR_FTP_H
 
 #include "lwip/err.h"
 #include "lwip/ip_addr.h"
@@ -15,18 +15,18 @@
 extern "C" {
 #endif
 
-#define FTP_CONTROL_PORT 21U
-#define FTP_ACTIVE_DATA_PORT 20U
-#define FTP_PATH_MAX 256U
-#define FTP_NAME_MAX 128U
+#define LWIP_FTP_CONTROL_PORT 21U
+#define LWIP_FTP_ACTIVE_DATA_PORT 20U
+#define LWIP_FTP_PATH_MAX 256U
+#define LWIP_FTP_NAME_MAX 128U
 
-#ifndef FTP_SERVER_POLL_INTERVAL_MS
-#define FTP_SERVER_POLL_INTERVAL_MS 20U
+#ifndef LWIP_FTP_POLL_INTERVAL_MS
+#define LWIP_FTP_POLL_INTERVAL_MS 20U
 #endif
 
 /* Require a USER/PASS exchange before file and directory commands. */
-#ifndef FTP_LOGIN_REQUIRED
-#define FTP_LOGIN_REQUIRED 0
+#ifndef LWIP_FTP_LOGIN_REQUIRED
+#define LWIP_FTP_LOGIN_REQUIRED 0
 #endif
 
 /** Filesystem operations used by the FTP server.
@@ -60,5 +60,5 @@ void ftp_server_stop(ftp_server_t *server);
 
 #ifdef __cplusplus
 }
-#endif /* LWIP_HDR_FTP_SERVER_H */
+#endif /* LWIP_HDR_FTP_H */
 #endif

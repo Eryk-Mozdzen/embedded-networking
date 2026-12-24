@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <lwip/rtp_udp.h>
 #include <opus.h>
-#include <rtp_udp.h>
 
 #include "audio.h"
 

@@ -3,7 +3,7 @@
  * Real-time Transport Protocol (RTP) packet handling.
  */
 
-#include "rtp.h"
+#include "lwip/rtp.h"
 #include "lwip/def.h"
 #include "lwip/err.h"
 
