@@ -46,6 +46,7 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/audio_proc_file_mp3.c"
     "src/audio_proc_file_opus.c"
     "src/audio_proc_stream.c"
+    "src/pppos.c"
     "src/sys.c"
     "src/fifo.c"
     "src/timer.c"
