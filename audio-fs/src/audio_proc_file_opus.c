@@ -28,6 +28,8 @@ typedef struct {
     int16_t *pcm;
     int64_t emitted;
     int64_t limit;
+    uint16_t pcm_frames;
+    uint16_t pcm_pos;
     uint32_t to_skip;
     uint32_t pre_skip;
     uint32_t input_rate;
@@ -145,10 +147,34 @@ static int parse_head(file_opus_src_t *data) {
 
 static bool src_process(void *user) {
     file_opus_src_t *data = user;
+    fifo_t *fifo = audio_dev_get_fifo(AUDIO_DEV_OUT);
 
     int ret = 0;
 
-    while(data->active && !audio_dev_is_half_full(AUDIO_DEV_OUT)) {
+    while(data->active) {
+        const uint32_t fifo_size_bytes = fifo_size(fifo);
+        const uint32_t fifo_free_bytes = sizeof(fifo->buffer) - 1U - fifo_size_bytes;
+        if(fifo_free_bytes < sizeof(int16_t)) {
+            break;
+        }
+
+        if(data->pcm_pos < data->pcm_frames) {
+            const int16_t l = data->pcm[(2U * data->pcm_pos) + 0U];
+            const int16_t r = data->pcm[(2U * data->pcm_pos) + 1U];
+            const int16_t mono = (l + r) / 2;
+            if(fifo_write(fifo, &mono, sizeof(mono)) != sizeof(mono)) {
+                break;
+            }
+            data->pcm_pos++;
+            data->emitted++;
+            continue;
+        }
+
+        if((data->limit >= 0) && (data->emitted >= data->limit)) {
+            ret = 1;
+            break;
+        }
+
         ret = next_packet(data, data->stage == 1);
         if(ret) {
             if((ret > 0) && (data->stage < 2)) {
@@ -198,18 +224,8 @@ static bool src_process(void *user) {
             continue;
         }
 
-        data->emitted += cnt;
-
-        if(data->channels == 1) {
-            fifo_write(audio_dev_get_fifo(AUDIO_DEV_OUT), data->pcm + off, cnt * sizeof(int16_t));
-        } else if(data->channels == 2) {
-            for(int k = 0; k < cnt; k++) {
-                const int16_t l = (data->pcm + (2 * off))[(2 * k) + 0];
-                const int16_t r = (data->pcm + (2 * off))[(2 * k) + 1];
-                const int16_t mono = (l + r) / 2;
-                fifo_write(audio_dev_get_fifo(AUDIO_DEV_OUT), &mono, sizeof(mono));
-            }
-        }
+        data->pcm_pos = (uint16_t)off;
+        data->pcm_frames = (uint16_t)(off + cnt);
     }
 
     if(ret) {

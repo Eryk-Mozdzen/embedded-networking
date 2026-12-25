@@ -1,13 +1,14 @@
 #include <stdbool.h>
+#include <stddef.h>
 #include <string.h>
 #include <strings.h>
 
 #include "audio.h"
 
-static audio_proc_t *src;
-static audio_proc_t *sink;
-static audio_ctrl_state_t src_mode;
-static audio_ctrl_state_t sink_mode;
+static audio_proc_t *src = NULL;
+static audio_proc_t *sink = NULL;
+static audio_ctrl_state_t src_mode = AUDIO_CTRL_STATE_IDLE;
+static audio_ctrl_state_t sink_mode = AUDIO_CTRL_STATE_IDLE;
 
 static const char *extension(const char *path) {
     const char *dot = strrchr(path, '.');

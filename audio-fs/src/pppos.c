@@ -17,7 +17,7 @@ typedef struct {
     timer_t timeout_rx;
     uint8_t dma_tx_buffer[1024];
     uint8_t dma_rx_buffer[1024];
-    uint8_t poll_rx_buffer[1024];
+    uint8_t poll_rx_buffer[128];
     volatile uint8_t dma_tx_ready;
     volatile uint32_t dma_rx_pos;
     ppp_pcb *ppp;

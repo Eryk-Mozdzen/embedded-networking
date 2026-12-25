@@ -774,8 +774,8 @@
                         </div>
                     </div>
                     <div class="channel-actions mode-actions">
-                        <button id="playSelected" class="btn" type="button">▶ Play file</button>
-                        <button id="startRtpPlayback" class="btn" type="button" hidden>▶ Start RTP input</button>
+                        <button id="playSelected" class="btn" type="button">Play file</button>
+                        <button id="startRtpPlayback" class="btn" type="button" hidden>Start RTP input</button>
                         <button id="stopPlayback" class="btn secondary" type="button">Stop</button>
                     </div>
                 </div>
@@ -797,8 +797,8 @@
                             <div id="recordFileMode" class="mode-fields">
                                 <div class="field"><label for="recordType">Format</label><select id="recordType"
                                         class="control">
-                                        <option value="wav">WAV file</option>
-                                        <option value="opus">Opus file</option>
+                                        <option value="wav">WAV</option>
+                                        <option value="opus">Opus</option>
                                     </select></div>
                                 <div class="field"><label for="recordPath">Save as</label><input id="recordPath"
                                         class="control" value="recording.wav" placeholder="recording.wav"></div>
@@ -810,12 +810,13 @@
                                         id="streamPort" class="control" inputmode="numeric" value="5004"></div>
                             </div>
                         </div>
-                        <div class="channel-actions mode-actions">
-                            <button id="startRecording" class="btn" type="button">● Start recording</button>
-                            <button id="startRtpRecording" class="btn" type="button" hidden>● Start RTP output</button>
-                            <button id="stopRecording" class="btn secondary" type="button">Stop</button>
-                        </div>
                     </div>
+                    <div class="channel-actions mode-actions">
+                        <button id="startRecording" class="btn" type="button">Start recording</button>
+                        <button id="startRtpRecording" class="btn" type="button" hidden>Start RTP output</button>
+                        <button id="stopRecording" class="btn secondary" type="button">Stop</button>
+                    </div>
+                </div>
             </section>
         </div>
 
