@@ -2,6 +2,7 @@
 #define AUDIO_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "fifo.h"
 
@@ -16,6 +17,12 @@ typedef enum {
     AUDIO_RATE_44_1,
     AUDIO_RATE_48,
 } audio_rate_t;
+
+typedef enum {
+    AUDIO_CTRL_STATE_IDLE,
+    AUDIO_CTRL_STATE_FILE,
+    AUDIO_CTRL_STATE_RTP,
+} audio_ctrl_state_t;
 
 typedef bool (*audio_proc_process_t)(void *);
 typedef void (*audio_proc_destroy_t)(void *);
@@ -45,5 +52,19 @@ audio_proc_t *audio_proc_create_src_file_wav(const char *filepath);
 audio_proc_t *audio_proc_create_src_file_mp3(const char *filepath);
 audio_proc_t *audio_proc_create_src_file_opus(const char *filepath);
 audio_proc_t *audio_proc_create_src_stream();
+
+bool audio_ctrl_play_start(const char *path);
+bool audio_ctrl_play_stream_start();
+void audio_ctrl_play_stop();
+bool audio_ctrl_record_start(const char *format, const char *path);
+bool audio_ctrl_record_stream_start(const uint8_t ip1,
+                                    const uint8_t ip2,
+                                    const uint8_t ip3,
+                                    const uint8_t ip4,
+                                    const uint16_t port);
+void audio_ctrl_record_stop();
+audio_ctrl_state_t audio_ctrl_play_state();
+audio_ctrl_state_t audio_ctrl_record_state();
+void audio_ctrl_process();
 
 #endif

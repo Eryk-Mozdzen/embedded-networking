@@ -215,10 +215,10 @@ fifo_t *audio_dev_get_fifo(const audio_dev_t dev) {
 bool audio_dev_is_half_full(const audio_dev_t dev) {
     switch(dev) {
         case AUDIO_DEV_IN: {
-            return (fifo_size(&in_fifo) > sizeof(in_fifo.buffer));
+            return (fifo_size(&in_fifo) >= (sizeof(in_fifo.buffer) / 2U));
         } break;
         case AUDIO_DEV_OUT: {
-            return (fifo_size(&out_fifo) > sizeof(out_fifo.buffer));
+            return (fifo_size(&out_fifo) >= (sizeof(out_fifo.buffer) / 2U));
         } break;
     }
     return true;

@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <lwip/rtp_udp.h>
@@ -114,6 +115,7 @@ audio_proc_t *audio_proc_create_src_stream() {
     if(data == NULL) {
         return NULL;
     }
+    memset(data, 0, sizeof(*data));
 
     data->decoder = opus_decoder_create(SRC_OPUS_RATE, SRC_OPUS_CHANNELS, NULL);
     if(data->decoder == NULL) {

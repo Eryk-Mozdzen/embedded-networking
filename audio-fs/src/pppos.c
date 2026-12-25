@@ -15,8 +15,9 @@ typedef struct {
     fifo_t fifo_rx;
     timer_t timeout_tx;
     timer_t timeout_rx;
-    uint8_t dma_tx_buffer[4096];
-    uint8_t dma_rx_buffer[4096];
+    uint8_t dma_tx_buffer[1024];
+    uint8_t dma_rx_buffer[1024];
+    uint8_t poll_rx_buffer[1024];
     volatile uint8_t dma_tx_ready;
     volatile uint32_t dma_rx_pos;
     ppp_pcb *ppp;
@@ -123,13 +124,13 @@ static void poll(void *arg) {
         uart_recv(uart);
     }
 
-    uint8_t buffer_rx[128];
-    const uint32_t buffer_len = fifo_read(&uart->fifo_rx, buffer_rx, sizeof(buffer_rx));
+    const uint32_t buffer_len =
+        fifo_read(&uart->fifo_rx, uart->poll_rx_buffer, sizeof(uart->poll_rx_buffer));
     if(buffer_len > 0) {
-        pppos_input(uart->ppp, buffer_rx, buffer_len);
+        pppos_input(uart->ppp, uart->poll_rx_buffer, buffer_len);
     }
 
-    sys_timeout(0, poll, arg);
+    sys_timeout(1, poll, arg);
 }
 
 static void init(uart_t *uart, UART_HandleTypeDef *huart) {
@@ -149,5 +150,5 @@ void pppos_start(struct netif *netif) {
     uart2.ppp = pppos_create(netif, output, link, &uart2);
     ppp_connect(uart2.ppp, 0);
 
-    sys_timeout(0, poll, &uart2);
+    sys_timeout(1, poll, &uart2);
 }

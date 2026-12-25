@@ -40,6 +40,7 @@ target_include_directories(mad PUBLIC
 
 add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/main.c"
+    "src/audio_ctrl.c"
     "src/audio_dev.c"
     "src/audio_proc.c"
     "src/audio_proc_file_wav.c"
@@ -52,6 +53,8 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     "src/timer.c"
     "src/diskio.c"
     "src/ftp_port.c"
+    "src/http_fs.c"
+    "src/http_api.c"
     "../third-party/lwip-rtp/rtp.c"
     "../third-party/lwip-rtp/rtp_udp.c"
     "../third-party/lwip-ftp/ftp.c"
@@ -393,3 +396,6 @@ add_custom_target(flash
     COMMAND STM32_Programmer_CLI -c port=SWD -w ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.elf -rst
     DEPENDS ${CMAKE_PROJECT_NAME}.elf
 )
+
+include(embed.cmake)
+target_embed_file(${CMAKE_PROJECT_NAME}.elf "${CMAKE_SOURCE_DIR}/www/index.html")

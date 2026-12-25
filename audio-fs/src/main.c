@@ -1,5 +1,6 @@
 #include <stm32f4xx_hal.h>
 
+#include <lwip/apps/httpd.h>
 #include <lwip/ftp.h>
 #include <lwip/init.h>
 #include <lwip/timeouts.h>
@@ -71,44 +72,15 @@ int main() {
     ftp_server_t *ftp_server = NULL;
     ftp_server_start(&ftp_server, &ftp_port_filesystem);
 
+    httpd_init();
+
     audio_dev_init();
-
-    // audio_proc_t *sink = NULL;
-    audio_proc_t *sink = audio_proc_create_sink_file_wav("recording.wav");
-    // audio_proc_t *sink = audio_proc_create_sink_file_opus("recording.opus");
-    // audio_proc_t *sink = audio_proc_create_sink_stream(192, 168, 7, 1, 5004);
-
-    audio_proc_t *src = NULL;
-    // audio_proc_t *src = audio_proc_create_src_file_wav("bad_apple.wav");
-    // audio_proc_t *src = audio_proc_create_src_file_mp3("dywizjon_303.mp3");
-    // audio_proc_t *src = audio_proc_create_src_file_opus("file.opus");
-    // audio_proc_t *src = audio_proc_create_src_stream();
 
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
-    uint32_t start = HAL_GetTick();
-
     while(1) {
         audio_dev_process();
-
-        if(sink != NULL) {
-            audio_proc_process(sink);
-        }
-
-        if(src != NULL) {
-            if(audio_proc_process(src)) {
-                audio_proc_destroy(src);
-                src = NULL;
-            }
-        }
-
-        if((HAL_GetTick() - start) > 10000) {
-            if(sink != NULL) {
-                audio_proc_destroy(sink);
-                sink = NULL;
-            }
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-        }
+        audio_ctrl_process();
 
         sys_check_timeouts();
     }

@@ -28,7 +28,7 @@ static bool src_process(void *data) {
             int16_t sample;
             res = f_read(&wav->file, &sample, sizeof(sample), &br);
             if((res != FR_OK) || (br != sizeof(sample))) {
-                return false;
+                return true;
             }
             wav->size -= br;
             fifo_write(audio_dev_get_fifo(AUDIO_DEV_OUT), &sample, sizeof(sample));
@@ -36,7 +36,7 @@ static bool src_process(void *data) {
             uint8_t sample[4];
             res = f_read(&wav->file, sample, sizeof(sample), &br);
             if((res != FR_OK) || (br != sizeof(sample))) {
-                return false;
+                return true;
             }
             wav->size -= br;
             const int16_t l = (((int16_t)sample[1]) << 8) | (((int16_t)sample[0]));
