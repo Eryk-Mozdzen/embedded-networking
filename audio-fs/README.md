@@ -10,7 +10,7 @@
 
 - `.wav` file (8/44.1/48kHz, mono/stereo, 16bit)
 - `.mp3` file (8/44.1/48kHz, mono/stereo/joint)
-- `.opus` file (48kHz stereo)
+- `.opus` file (8/48kHz, mono/stereo, 16bit)
 - RTP over UDP (port 5004, 8kHz, mono, 16bit, OPUS encoded, 512B max packet size)
 
 ## Interface

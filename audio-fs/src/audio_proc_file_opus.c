@@ -9,8 +9,9 @@
 
 #include "audio.h"
 
-#define SRC_OPUS_MAX_PACKET_SIZE 512
-#define SRC_OPUS_MAX_FRAME_SIZE  960
+#define SRC_OPUS_MAX_PACKET_SIZE    1275
+#define SRC_OPUS_MAX_FRAME_SIZE     5760
+#define SRC_OPUS_INITIAL_FRAME_SIZE 960
 
 #define SINK_OPUS_RATE        8000
 #define SINK_OPUS_CHANNELS    1
@@ -26,6 +27,7 @@ typedef struct {
     uint8_t packet_data[SRC_OPUS_MAX_PACKET_SIZE];
     uint32_t packet_length;
     int16_t *pcm;
+    uint32_t pcm_capacity;
     int64_t emitted;
     int64_t limit;
     uint16_t pcm_frames;
@@ -134,14 +136,48 @@ static int parse_head(file_opus_src_t *data) {
     }
 
     data->file_channels = d[9];
-    if((d[18] != 0) || (data->file_channels < 1) || (data->file_channels > (int)data->channels)) {
+    if((d[18] != 0) || (data->file_channels < 1) || (data->file_channels > 2)) {
         return -5;
     }
 
     data->pre_skip = (uint32_t)d[10] | ((uint32_t)d[11] << 8);
     data->input_rate = (uint32_t)d[12] | ((uint32_t)d[13] << 8) | ((uint32_t)d[14] << 16) |
                        ((uint32_t)d[15] << 24);
+    if((data->input_rate != 0) && (data->input_rate != 8000) && (data->input_rate != 48000)) {
+        return -5;
+    }
+    switch(data->input_rate) {
+        case 8000: {
+            data->rate = 8000;
+            audio_dev_set_rate(AUDIO_DEV_OUT, AUDIO_RATE_8);
+        } break;
+        default: {
+            data->rate = 48000;
+            audio_dev_set_rate(AUDIO_DEV_OUT, AUDIO_RATE_48);
+        } break;
+    }
+
+    data->channels = (uint32_t)data->file_channels;
     data->to_skip = (uint32_t)(((uint64_t)data->pre_skip * data->rate) / 48000u);
+
+    data->decoder = opus_decoder_create(data->rate, data->channels, NULL);
+    if(data->decoder == NULL) {
+        return -6;
+    }
+    if(opus_decoder_ctl(data->decoder, OPUS_RESET_STATE) != OPUS_OK) {
+        opus_decoder_destroy(data->decoder);
+        data->decoder = NULL;
+        return -6;
+    }
+
+    data->pcm_capacity = SRC_OPUS_INITIAL_FRAME_SIZE;
+    data->pcm = malloc(data->pcm_capacity * data->channels * sizeof(int16_t));
+    if(data->pcm == NULL) {
+        opus_decoder_destroy(data->decoder);
+        data->decoder = NULL;
+        return -6;
+    }
+
     return 0;
 }
 
@@ -159,14 +195,24 @@ static bool src_process(void *user) {
         }
 
         if(data->pcm_pos < data->pcm_frames) {
-            const int16_t l = data->pcm[(2U * data->pcm_pos) + 0U];
-            const int16_t r = data->pcm[(2U * data->pcm_pos) + 1U];
-            const int16_t mono = (l + r) / 2;
-            if(fifo_write(fifo, &mono, sizeof(mono)) != sizeof(mono)) {
+            int16_t sample;
+            if(data->channels == 1) {
+                sample = data->pcm[data->pcm_pos];
+            } else {
+                const int16_t l = data->pcm[(2U * data->pcm_pos) + 0U];
+                const int16_t r = data->pcm[(2U * data->pcm_pos) + 1U];
+                sample = (l + r) / 2;
+            }
+
+            if((data->limit >= 0) && (data->emitted >= data->limit)) {
+                ret = 1;
                 break;
             }
-            data->pcm_pos++;
+            if(fifo_write(fifo, &sample, sizeof(sample)) != sizeof(sample)) {
+                break;
+            }
             data->emitted++;
+            data->pcm_pos++;
             continue;
         }
 
@@ -199,8 +245,24 @@ static bool src_process(void *user) {
             continue;
         }
 
+        const int packet_samples = opus_packet_get_nb_samples(
+            data->packet_data, (opus_int32)data->packet_length, (opus_int32)data->rate);
+        if((packet_samples <= 0) || (packet_samples > SRC_OPUS_MAX_FRAME_SIZE)) {
+            continue;
+        }
+        if((uint32_t)packet_samples > data->pcm_capacity) {
+            int16_t *pcm =
+                realloc(data->pcm, (size_t)packet_samples * data->channels * sizeof(int16_t));
+            if(pcm == NULL) {
+                ret = -6;
+                break;
+            }
+            data->pcm = pcm;
+            data->pcm_capacity = (uint32_t)packet_samples;
+        }
+
         const int n = opus_decode(data->decoder, data->packet_data, data->packet_length, data->pcm,
-                                  SRC_OPUS_MAX_FRAME_SIZE, 0);
+                                  packet_samples, 0);
         if(n <= 0) {
             continue;
         }
@@ -210,27 +272,13 @@ static bool src_process(void *user) {
             off = (n < (int)data->to_skip) ? n : (int)data->to_skip;
             data->to_skip -= (uint32_t)off;
         }
-        int cnt = n - off;
-
-        if((data->limit >= 0) && ((data->emitted + cnt) > data->limit)) {
-            cnt = (data->limit > data->emitted) ? (int)(data->limit - data->emitted) : 0;
-        }
-
-        if(cnt <= 0) {
-            if((data->limit >= 0) && (data->emitted >= data->limit)) {
-                ret = 1;
-                break;
-            }
-            continue;
-        }
-
         data->pcm_pos = (uint16_t)off;
-        data->pcm_frames = (uint16_t)(off + cnt);
+        data->pcm_frames = (uint16_t)n;
     }
 
     if(ret) {
         data->active = 0;
-        return (ret > 0);
+        return true;
     }
 
     return !data->active;
@@ -238,7 +286,9 @@ static bool src_process(void *user) {
 
 static void src_destroy(void *user) {
     file_opus_src_t *data = user;
-    opus_decoder_destroy(data->decoder);
+    if(data->decoder != NULL) {
+        opus_decoder_destroy(data->decoder);
+    }
     free(data->pcm);
     free(data);
 }
@@ -257,46 +307,15 @@ audio_proc_t *audio_proc_create_src_file_opus(const char *filepath) {
         return NULL;
     }
 
-    // get decoder parameters from the file header
-    data->rate = 48000;
-    data->channels = 2;
-
-    data->pcm = malloc(SRC_OPUS_MAX_FRAME_SIZE * data->channels * sizeof(int16_t));
-    if(data->pcm == NULL) {
-        f_close(&data->file);
-        free(data);
-        return NULL;
-    }
-
-    data->decoder = opus_decoder_create(data->rate, data->channels, NULL);
-    if(data->decoder == NULL) {
-        f_close(&data->file);
-        free(data->pcm);
-        free(data);
-        return NULL;
-    }
-
-    if(opus_decoder_ctl(data->decoder, OPUS_RESET_STATE) != OPUS_OK) {
-        f_close(&data->file);
-        opus_decoder_destroy(data->decoder);
-        free(data->pcm);
-        free(data);
-        return NULL;
-    }
-
     data->limit = -1;
     data->active = 1;
 
     audio_proc_t *proc = audio_proc_create(src_process, src_destroy, data);
     if(proc == NULL) {
         f_close(&data->file);
-        opus_decoder_destroy(data->decoder);
-        free(data->pcm);
         free(data);
         return NULL;
     }
-
-    audio_dev_set_rate(AUDIO_DEV_OUT, AUDIO_RATE_48);
 
     return proc;
 }
