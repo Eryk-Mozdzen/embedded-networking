@@ -152,7 +152,7 @@ static err_t apply_mutation(const char *uri) {
     char second_path[HTTP_API_PATH_SIZE];
     FRESULT result;
 
-    if(strncmp(uri, "/api/delete?", 12) == 0) {
+    if(strncmp(uri, "/api/file-delete?", sizeof("/api/file-delete?") - 1) == 0) {
         if(!query_value(uri, "path", first, sizeof(first)) ||
            !make_path(first, first_path, sizeof(first_path))) {
             return ERR_ARG;
@@ -160,7 +160,7 @@ static err_t apply_mutation(const char *uri) {
         result = f_unlink(first_path);
         return (result == FR_OK) ? ERR_OK : ERR_VAL;
     }
-    if(strncmp(uri, "/api/rename?", 12) == 0) {
+    if(strncmp(uri, "/api/file-rename?", sizeof("/api/file-rename?") - 1) == 0) {
         if(!query_value(uri, "from", first, sizeof(first)) ||
            !query_value(uri, "to", second, sizeof(second)) ||
            !make_path(first, first_path, sizeof(first_path)) ||
@@ -182,21 +182,21 @@ static err_t apply_audio_command(const char *uri) {
     uint8_t address[4];
     uint16_t port;
 
-    if(strncmp(uri, "/api/play?", 10) == 0) {
+    if(strncmp(uri, "/api/speaker-file?", sizeof("/api/speaker-file?") - 1) == 0) {
         if(!query_value(uri, "path", relative, sizeof(relative)) ||
            !make_path(relative, path, sizeof(path))) {
             return ERR_ARG;
         }
         return audio_ctrl_play_start(path) ? ERR_OK : ERR_VAL;
     }
-    if(strcmp(uri, "/api/stop-playback") == 0) {
+    if(strcmp(uri, "/api/speaker-stop") == 0) {
         audio_ctrl_play_stop();
         return ERR_OK;
     }
-    if(strcmp(uri, "/api/play-stream") == 0) {
+    if(strcmp(uri, "/api/speaker-stream") == 0) {
         return audio_ctrl_play_stream_start() ? ERR_OK : ERR_VAL;
     }
-    if(strncmp(uri, "/api/record?", 12) == 0) {
+    if(strncmp(uri, "/api/microphone-file?", sizeof("/api/microphone-file?") - 1) == 0) {
         if(!query_value(uri, "type", format, sizeof(format)) ||
            !query_value(uri, "path", relative, sizeof(relative)) ||
            !make_path(relative, path, sizeof(path))) {
@@ -204,7 +204,7 @@ static err_t apply_audio_command(const char *uri) {
         }
         return audio_ctrl_record_start(format, path) ? ERR_OK : ERR_VAL;
     }
-    if(strncmp(uri, "/api/record-stream?", 18) == 0) {
+    if(strncmp(uri, "/api/microphone-stream?", sizeof("/api/microphone-stream?") - 1) == 0) {
         if(!query_value(uri, "ip", ip_text, sizeof(ip_text)) ||
            !query_value(uri, "port", port_text, sizeof(port_text)) ||
            !parse_ipv4(ip_text, address) || !parse_port(port_text, &port)) {
@@ -214,7 +214,7 @@ static err_t apply_audio_command(const char *uri) {
                    ? ERR_OK
                    : ERR_VAL;
     }
-    if(strcmp(uri, "/api/stop-recording") == 0) {
+    if(strcmp(uri, "/api/microphone-stop") == 0) {
         audio_ctrl_record_stop();
         return ERR_OK;
     }
@@ -241,7 +241,7 @@ err_t httpd_post_begin(void *connection,
     }
     *post_auto_wnd = 1;
 
-    if(strncmp(uri, "/api/upload?", 12) == 0) {
+    if(strncmp(uri, "/api/file-upload?", sizeof("/api/file-upload?") - 1) == 0) {
         if((content_len <= 0) || !query_value(uri, "path", relative, sizeof(relative)) ||
            !make_path(relative, path, sizeof(path))) {
             return ERR_ARG;
@@ -251,7 +251,8 @@ err_t httpd_post_begin(void *connection,
             return ERR_VAL;
         }
         post_state.kind = POST_UPLOAD;
-    } else if((strncmp(uri, "/api/delete?", 12) == 0) || (strncmp(uri, "/api/rename?", 12) == 0)) {
+    } else if((strncmp(uri, "/api/file-delete?", sizeof("/api/file-delete?") - 1) == 0) ||
+              (strncmp(uri, "/api/file-rename?", sizeof("/api/file-rename?") - 1) == 0)) {
         if(content_len != 0) {
             return ERR_ARG;
         }
@@ -259,11 +260,13 @@ err_t httpd_post_begin(void *connection,
             return ERR_VAL;
         }
         post_state.kind = POST_DONE;
-    } else if((strncmp(uri, "/api/play?", 10) == 0) || (strcmp(uri, "/api/play-stream") == 0) ||
-              (strcmp(uri, "/api/stop-playback") == 0) ||
-              (strncmp(uri, "/api/record-stream?", 18) == 0) ||
-              (strncmp(uri, "/api/record?", 12) == 0) ||
-              (strcmp(uri, "/api/stop-recording") == 0)) {
+    } else if((strncmp(uri, "/api/speaker-file?", sizeof("/api/speaker-file?") - 1) == 0) ||
+              (strcmp(uri, "/api/speaker-stream") == 0) ||
+              (strcmp(uri, "/api/speaker-stop") == 0) ||
+              (strncmp(uri, "/api/microphone-stream?", sizeof("/api/microphone-stream?") - 1) ==
+               0) ||
+              (strncmp(uri, "/api/microphone-file?", sizeof("/api/microphone-file?") - 1) == 0) ||
+              (strcmp(uri, "/api/microphone-stop") == 0)) {
         if(content_len != 0) {
             return ERR_ARG;
         }

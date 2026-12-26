@@ -869,9 +869,9 @@
             label.append(name, meta); top.append(label); tile.append(top);
             const actions = document.createElement('div'); actions.className = 'file-actions';
             const rename = document.createElement('button'); rename.className = 'btn secondary'; rename.type = 'button'; rename.textContent = 'Rename';
-            rename.onclick = async () => { const next = prompt('New name or path', item.path); if (!next || next === item.path) return; try { await post('rename?' + new URLSearchParams({ from: item.path, to: next })); say(''); refresh(); } catch (error) { say(`Rename failed: ${error.message}`); } };
+            rename.onclick = async () => { const next = prompt('New name or path', item.path); if (!next || next === item.path) return; try { await post('file-rename?' + new URLSearchParams({ from: item.path, to: next })); say(''); refresh(); } catch (error) { say(`Rename failed: ${error.message}`); } };
             const remove = document.createElement('button'); remove.className = 'btn danger'; remove.type = 'button'; remove.textContent = 'Remove';
-            remove.onclick = async () => { if (!confirm(`Remove ${item.path}?`)) return; try { await post('delete?' + new URLSearchParams({ path: item.path })); say(''); refresh(); } catch (error) { say(`Remove failed: ${error.message}`); } };
+            remove.onclick = async () => { if (!confirm(`Remove ${item.path}?`)) return; try { await post('file-delete?' + new URLSearchParams({ path: item.path })); say(''); refresh(); } catch (error) { say(`Remove failed: ${error.message}`); } };
             actions.append(rename, remove); tile.append(actions); $('#files').append(tile);
         }
         async function refresh() {
@@ -896,7 +896,7 @@
                 const request = new XMLHttpRequest(), track = $('#uploadTrack');
                 $('#uploadProgress').hidden = false; $('#uploadName').textContent = file.name;
                 $('#uploadPercent').textContent = '0%'; $('#uploadFill').style.width = '0%'; track.setAttribute('aria-valuenow', '0');
-                request.open('POST', '/api/upload?' + new URLSearchParams({ path: file.name }));
+                request.open('POST', '/api/file-upload?' + new URLSearchParams({ path: file.name }));
                 request.setRequestHeader('Content-Type', 'application/octet-stream');
                 request.upload.onprogress = event => {
                     if (!event.lengthComputable) return;
@@ -948,22 +948,22 @@
         $('#playSelected').onclick = async () => {
             const path = $('#playPath').value;
             if (!path) { say('Choose an audio file first.'); return; }
-            try { await post('play?' + new URLSearchParams({ path })); say(''); }
+            try { await post('speaker-file?' + new URLSearchParams({ path })); say(''); }
             catch (error) { say(`Playback failed: ${error.message}`); }
         };
-        $('#stopPlayback').onclick = async () => { try { await post('stop-playback'); say(''); } catch (error) { say(error.message); } };
-        $('#startRtpPlayback').onclick = async () => { try { await post('play-stream'); say(''); } catch (error) { say(`RTP input failed: ${error.message}`); } };
+        $('#stopPlayback').onclick = async () => { try { await post('speaker-stop'); say(''); } catch (error) { say(error.message); } };
+        $('#startRtpPlayback').onclick = async () => { try { await post('speaker-stream'); say(''); } catch (error) { say(`RTP input failed: ${error.message}`); } };
         $('#recordType').onchange = () => { const extension = $('#recordType').value; const input = $('#recordPath'); input.value = input.value.replace(/\.(wav|opus)$/i, '') + '.' + extension; };
         $('#startRecording').onclick = async () => {
             const type = $('#recordType').value, path = $('#recordPath').value.trim();
             if (!path) { say('Enter a filename for the recording.'); return; }
-            try { await post('record?' + new URLSearchParams({ type, path })); say(''); }
+            try { await post('microphone-file?' + new URLSearchParams({ type, path })); say(''); }
             catch (error) { say(`Recording failed: ${error.message}`); }
         };
-        $('#stopRecording').onclick = async () => { try { await post('stop-recording'); say(''); refresh(); } catch (error) { say(error.message); } };
+        $('#stopRecording').onclick = async () => { try { await post('microphone-stop'); say(''); refresh(); } catch (error) { say(error.message); } };
         $('#startRtpRecording').onclick = async () => {
             const ip = $('#streamIp').value.trim(), port = $('#streamPort').value.trim();
-            try { await post('record-stream?' + new URLSearchParams({ ip, port })); say(''); }
+            try { await post('microphone-stream?' + new URLSearchParams({ ip, port })); say(''); }
             catch (error) { say(`RTP output failed: ${error.message}`); }
         };
         updateModes();
